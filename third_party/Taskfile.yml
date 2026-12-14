@@ -126,8 +126,10 @@ tasks:
   clean:
     desc: Remove kernel, e2fsprogs and cloud-hypervisor build directories and their assets (keeps the downloaded tarballs and NVIDIA runfile)
     cmds:
-      - rm -rf "{{.BUILD_DIR}}/kernel" "{{.BUILD_DIR}}/e2fsprogs" "{{.BUILD_DIR}}/cloud-hypervisor"
-      - rm -rf "{{.ASSETS_DIR}}/vmlinux" "{{.ASSETS_DIR}}/gpu" "{{.ASSETS_DIR}}/e2fsck" "{{.ASSETS_DIR}}/cloud-hypervisor"
+      # The rootless builder containers leave files owned by subordinate UIDs that the host user
+      # cannot delete; inside podman's user namespace they map back to owners it can remove.
+      - podman unshare rm -rf "{{.BUILD_DIR}}/kernel" "{{.BUILD_DIR}}/e2fsprogs" "{{.BUILD_DIR}}/cloud-hypervisor"
+      - podman unshare rm -rf "{{.ASSETS_DIR}}/vmlinux" "{{.ASSETS_DIR}}/gpu" "{{.ASSETS_DIR}}/e2fsck" "{{.ASSETS_DIR}}/cloud-hypervisor"
 
   build:
     desc: Build the guest kernel, the static e2fsck and cloud-hypervisor

@@ -86,7 +86,10 @@ tasks:
     cmds:
       - task: third-party:clean
       # Task checksums, so no step is skipped as up to date.
-      - rm -rf "{{.BIN_DIR}}" "{{.ASSETS_DIR}}" "{{.PACKED_DIR}}" "{{.ROOT_DIR}}/.task"
+      # podman unshare: the container builds may leave files owned by subordinate UIDs.
+      # bin/ is only emptied: it may be a mount point (e.g. when developing in a kastl VM).
+      - '[ ! -d "{{.BIN_DIR}}" ] || podman unshare find "{{.BIN_DIR}}" -mindepth 1 -delete'
+      - podman unshare rm -rf "{{.ASSETS_DIR}}" "{{.PACKED_DIR}}" "{{.ROOT_DIR}}/.task"
 
   test:
     desc: Run all tests (Go tests, with embedded assets, end-to-end VM tests)

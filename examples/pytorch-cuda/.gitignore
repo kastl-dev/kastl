@@ -1,0 +1,3 @@
+# Training output, written by the VM through the writable mount.
+/runs/
+__pycache__/

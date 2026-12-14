@@ -1,0 +1,208 @@
+version: "3"
+
+# Third-party components embedded into bin/kastl: the guest kernel and cloud-hypervisor.
+# All sources are pinned here and verified by signature and commit before they are vendored
+# (cloud-hypervisor) or used (kernel.org tarballs and the NVIDIA runfile, downloaded at build time).
+# Included by the root Taskfile as namespace "third-party".
+
+vars:
+  ASSETS_DIR: "{{.ROOT_DIR}}/internal/embedded/assets"
+  BUILD_DIR: "{{.ROOT_DIR}}/build"
+  # Kernel and e2fsprogs tarballs, downloaded and verified by scripts/fetch-tarball.sh.
+  DOWNLOADS_DIR: "{{.BUILD_DIR}}/downloads"
+
+  # --- Linux (longterm) from kernel.org ---
+  # The release tarball is downloaded at build time (not committed) and checked against the
+  # SHA256 pin, its .tar.sign and the commit pin. The .tar.sign is a GPG signature by the stable
+  # maintainers over the uncompressed tar; keys are fetched from the kernel.org pgpkeys
+  # repository (WKD fails for gregkh@kernel.org: "Provided object is too large") and trusted
+  # only through these fingerprints. The tarball is created by 'git archive', so its pax header
+  # names the commit.
+  KERNEL_VERSION: 6.18.68
+  KERNEL_COMMIT: a3c82e3f4eda6662daba4bc5b67b4078cc76aa60
+  KERNEL_SHA256: 9d7f704852de64d324b3583de3c639762895dfb4a00ef788a7109ac6591e340b
+  KERNEL_SIGNER_KEY_URLS: >-
+    https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/38DBBDC86092693E.asc
+    https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/DEA66FF797772CDC.asc
+  KERNEL_SIGNER_FINGERPRINTS: >-
+    647F28654894E3BD457199BE38DBBDC86092693E
+    E27E5D8A3403A2EF66873BBCDEA66FF797772CDC
+
+  # --- e2fsprogs (static e2fsck for the guest) from kernel.org ---
+  # Downloaded and checked like the kernel. The .tar.sign is made by Theodore Ts'o's signing subkey;
+  # his key is not in WKD, so it is fetched from the kernel.org pgpkeys repository and only
+  # trusted through the pinned primary key fingerprint. The commit is the v1.47.4 tag.
+  E2FSPROGS_VERSION: 1.47.4
+  E2FSPROGS_COMMIT: 7ee1d505ef3b37831215f490411f346fe57e9053
+  E2FSPROGS_SHA256: fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b
+  E2FSPROGS_SIGNER_KEY_URLS: https://git.kernel.org/pub/scm/docs/kernel/pgpkeys.git/plain/keys/D36F769BC11804F0.asc
+  E2FSPROGS_SIGNER_FINGERPRINTS: 3AB057B7E78D945C8C5591FBD36F769BC11804F0
+
+  # --- cloud-hypervisor ---
+  # Release tags are SSH-signed; the key below is the signing key of Bo Chen (GitHub: likebreath,
+  # "Crusoe SSH Key"), cross-checked with https://api.github.com/users/likebreath/ssh_signing_keys.
+  CH_REPO: https://github.com/cloud-hypervisor/cloud-hypervisor.git
+  CH_TAG: v55.0
+  CH_COMMIT: 96bd3afd6d618102dcd4ca4782276468bb62f3ab
+  CH_SIGNER_PRINCIPAL: bchen@crusoe.ai
+  CH_SIGNER_KEY: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINORoj6oqDZnCdZoM6bQd6rFBhFXxO+ycsN1alSSIfCy
+
+  # --- NVIDIA driver (GPU bundle) ---
+  # The runfile is downloaded at build time and never committed (proprietary, ~550 MB); only
+  # this pin is. NVIDIA signs neither the runfile nor its .sha256sum: the pin was taken from
+  # the .sha256sum on download.nvidia.com over HTTPS, and fetch-nvidia.sh checks both the
+  # download and the published checksum against it. The runfile carries the open kernel
+  # module source (kernel-open/) that build-nvidia.sh builds against the guest kernel.
+  # Bump: a version whose open modules support KERNEL_VERSION, its .sha256sum as pin.
+  NVIDIA_VERSION: 620.85.02
+  NVIDIA_SHA256: 7e4d8a1e690ca3d4b9bd5650d19450b864ef970eb4d0a8b3a74dfcb84395e534
+  NVIDIA_URL: https://download.nvidia.com/XFree86/Linux-x86_64
+
+  # --- Pinned build environments ---
+  # The alpine image builds the kernel and e2fsprogs.
+  KERNEL_BUILDER_IMAGE: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+  CH_BUILDER_IMAGE: docker.io/library/rust:1.99.1-alpine3.24@sha256:44819b27be4c97b0e4d7203bd2e02c4820f97700211b6a37fb4c246a2de59383
+
+tasks:
+  vendor:
+    desc: Fetch, verify and vendor cloud-hypervisor (kernel.org tarballs are downloaded at build time; bumping them, see pin)
+    deps: [vendor:cloud-hypervisor]
+
+  pin:
+    desc: After bumping KERNEL_/E2FSPROGS_VERSION and _COMMIT, verify signature and commit of the new tarballs and print their SHA256 pins
+    deps: [pin:kernel, pin:e2fsprogs]
+
+  pin:kernel:
+    cmds:
+      - task: fetch:kernel
+        vars: {PIN: "1"}
+
+  pin:e2fsprogs:
+    cmds:
+      - task: fetch:e2fsprogs
+        vars: {PIN: "1"}
+
+  fetch:kernel:
+    desc: Download and verify the pinned Linux {{.KERNEL_VERSION}} tarball into build/downloads (not committed)
+    cmds:
+      - scripts/fetch-tarball.sh
+    env:
+      NAME: linux-{{.KERNEL_VERSION}}
+      URL: https://cdn.kernel.org/pub/linux/kernel/v{{index (splitList "." .KERNEL_VERSION) 0}}.x
+      COMMIT: "{{.KERNEL_COMMIT}}"
+      SHA256: "{{.KERNEL_SHA256}}"
+      SIGNER_KEY_URLS: "{{.KERNEL_SIGNER_KEY_URLS}}"
+      SIGNER_FINGERPRINTS: "{{.KERNEL_SIGNER_FINGERPRINTS}}"
+      DEST: "{{.DOWNLOADS_DIR}}"
+      PIN: '{{.PIN | default ""}}'
+
+  fetch:e2fsprogs:
+    desc: Download and verify the pinned e2fsprogs {{.E2FSPROGS_VERSION}} tarball into build/downloads (not committed)
+    cmds:
+      - scripts/fetch-tarball.sh
+    env:
+      NAME: e2fsprogs-{{.E2FSPROGS_VERSION}}
+      URL: https://cdn.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v{{.E2FSPROGS_VERSION}}
+      COMMIT: "{{.E2FSPROGS_COMMIT}}"
+      SHA256: "{{.E2FSPROGS_SHA256}}"
+      SIGNER_KEY_URLS: "{{.E2FSPROGS_SIGNER_KEY_URLS}}"
+      SIGNER_FINGERPRINTS: "{{.E2FSPROGS_SIGNER_FINGERPRINTS}}"
+      DEST: "{{.DOWNLOADS_DIR}}"
+      PIN: '{{.PIN | default ""}}'
+
+  vendor:cloud-hypervisor:
+    desc: Vendor cloud-hypervisor {{.CH_TAG}} into third_party/cloud-hypervisor
+    cmds:
+      - scripts/vendor-git.sh
+    env:
+      REPO: "{{.CH_REPO}}"
+      TAG: "{{.CH_TAG}}"
+      COMMIT: "{{.CH_COMMIT}}"
+      DEST: "{{.TASKFILE_DIR}}/cloud-hypervisor"
+      SIG_TYPE: ssh
+      SIGNER_PRINCIPAL: "{{.CH_SIGNER_PRINCIPAL}}"
+      SIGNER_KEY: "{{.CH_SIGNER_KEY}}"
+
+  clean:
+    desc: Remove kernel, e2fsprogs and cloud-hypervisor build directories and their assets (keeps the downloaded tarballs and NVIDIA runfile)
+    cmds:
+      - rm -rf "{{.BUILD_DIR}}/kernel" "{{.BUILD_DIR}}/e2fsprogs" "{{.BUILD_DIR}}/cloud-hypervisor"
+      - rm -rf "{{.ASSETS_DIR}}/vmlinux" "{{.ASSETS_DIR}}/gpu" "{{.ASSETS_DIR}}/e2fsck" "{{.ASSETS_DIR}}/cloud-hypervisor"
+
+  build:
+    desc: Build the guest kernel, the static e2fsck and cloud-hypervisor
+    deps: [build:kernel, build:e2fsprogs, build:cloud-hypervisor]
+
+  build:e2fsprogs:
+    desc: Build a static e2fsck for the guest from the pinned tarball
+    deps: [fetch:e2fsprogs]
+    sources:
+      - "{{.DOWNLOADS_DIR}}/e2fsprogs-{{.E2FSPROGS_VERSION}}.tar.xz"
+      - scripts/build-e2fsprogs.sh
+    generates:
+      - "{{.ASSETS_DIR}}/e2fsck"
+    cmds:
+      - mkdir -p "{{.ASSETS_DIR}}" "{{.BUILD_DIR}}/e2fsprogs"
+      - >-
+        podman run --rm
+        -e VERSION="{{.E2FSPROGS_VERSION}}" -e SHA256="{{.E2FSPROGS_SHA256}}"
+        -v "{{.DOWNLOADS_DIR}}:/downloads:ro,z"
+        -v "{{.TASKFILE_DIR}}/scripts:/scripts:ro,z"
+        -v "{{.BUILD_DIR}}/e2fsprogs:/build:z"
+        -v "{{.ASSETS_DIR}}:/out:z"
+        "{{.KERNEL_BUILDER_IMAGE}}" /scripts/build-e2fsprogs.sh
+
+  fetch:nvidia:
+    desc: Download the pinned NVIDIA driver runfile into build/nvidia (not committed)
+    cmds:
+      - scripts/fetch-nvidia.sh
+    env:
+      VERSION: "{{.NVIDIA_VERSION}}"
+      URL: "{{.NVIDIA_URL}}"
+      SHA256: "{{.NVIDIA_SHA256}}"
+      DEST: "{{.BUILD_DIR}}/nvidia"
+
+  build:kernel:
+    desc: Build the guest kernel (vmlinux) and the GPU bundle (signed NVIDIA modules, driver userland)
+    deps: [fetch:kernel, fetch:nvidia]
+    sources:
+      - "{{.DOWNLOADS_DIR}}/linux-{{.KERNEL_VERSION}}.tar.xz"
+      - linux/x86_64.config
+      - linux/patches/*.patch
+      - scripts/build-kernel.sh
+      - scripts/build-nvidia.sh
+      - "{{.BUILD_DIR}}/nvidia/NVIDIA-Linux-x86_64-{{.NVIDIA_VERSION}}.run"
+    generates:
+      - "{{.ASSETS_DIR}}/vmlinux"
+      - "{{.ASSETS_DIR}}/gpu/kastl-gpu.img"
+      - "{{.ASSETS_DIR}}/gpu/kastl-gpu.json"
+    cmds:
+      - mkdir -p "{{.ASSETS_DIR}}" "{{.BUILD_DIR}}/kernel"
+      - >-
+        podman run --rm
+        -e VERSION="{{.KERNEL_VERSION}}" -e SHA256="{{.KERNEL_SHA256}}"
+        -e NVIDIA_VERSION="{{.NVIDIA_VERSION}}" -e NVIDIA_SHA256="{{.NVIDIA_SHA256}}"
+        -v "{{.BUILD_DIR}}/nvidia:/nvidia:ro,z"
+        -v "{{.DOWNLOADS_DIR}}:/downloads:ro,z"
+        -v "{{.TASKFILE_DIR}}/linux:/linux:ro,z"
+        -v "{{.TASKFILE_DIR}}/scripts:/scripts:ro,z"
+        -v "{{.BUILD_DIR}}/kernel:/build:z"
+        -v "{{.ASSETS_DIR}}:/out:z"
+        "{{.KERNEL_BUILDER_IMAGE}}" /scripts/build-kernel.sh
+
+  build:cloud-hypervisor:
+    desc: Build a static cloud-hypervisor from the vendored source
+    sources:
+      - cloud-hypervisor/.vendor-info
+      - scripts/build-cloud-hypervisor.sh
+    generates:
+      - "{{.ASSETS_DIR}}/cloud-hypervisor"
+    cmds:
+      - mkdir -p "{{.ASSETS_DIR}}" "{{.BUILD_DIR}}/cloud-hypervisor"
+      - >-
+        podman run --rm
+        -v "{{.TASKFILE_DIR}}/cloud-hypervisor:/src:ro,z"
+        -v "{{.TASKFILE_DIR}}/scripts:/scripts:ro,z"
+        -v "{{.BUILD_DIR}}/cloud-hypervisor:/build:z"
+        -v "{{.ASSETS_DIR}}:/out:z"
+        "{{.CH_BUILDER_IMAGE}}" /scripts/build-cloud-hypervisor.sh

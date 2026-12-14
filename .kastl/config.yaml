@@ -1,0 +1,19 @@
+name: kastl
+
+vm:
+  cpus: 4
+  # Room for an inner test VM (default 4G) next to builds in this VM.
+  memory: 12G
+  dataDisk: 50G
+  # VMs inside the VM, to test kastl with real VMs while developing it in a kastl VM.
+  nested: true
+
+network:
+  # Set to false to run the VM without any network device.
+  internet: true
+
+mounts:
+  # Build output (task build): binaries built in the VM appear in bin/ on the host.
+  - source: bin
+    target: bin
+    readonly: false

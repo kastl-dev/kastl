@@ -1,0 +1,35 @@
+# Sample kastl project: PyTorch with CUDA. All options: kastl's .kastl/config.sample.yaml.
+name: pytorch-cuda
+
+vm:
+  cpus: 8
+  # With GPU passthrough the whole guest memory is pinned for DMA (no overcommit).
+  memory: 16G
+  # The PyTorch image is large (~8 GB unpacked); the root disk is recreated on every build.
+  rootDisk: 40G
+  # Repository copy, pip packages in ~/.local, datasets and checkpoints.
+  dataDisk: 100G
+  # Declares the need for an NVIDIA GPU: kastl start picks a free one that is set up on the host,
+  # or the one pinned in the local override (vm.gpus). Set to false to try it on the CPU.
+  gpu: true
+
+network:
+  # pip and dataset downloads.
+  internet: true
+  # TensorBoard (6006), Jupyter (8888) on 127.0.0.1 of the host.
+  forwardPorts:
+    - 6006
+    - 8888
+
+run:
+  # Once, after the repository was copied into the new VM.
+  onCreate: [pip, install, --user, --no-warn-script-location, -r, requirements.txt]
+  # On every start: show whether PyTorch sees a GPU.
+  onStart: [python, check_gpu.py]
+
+mounts:
+  # Training output (checkpoints, logs) directly on the host. Writable mounts let the VM
+  # change host files without review, so keep it to ignored output.
+  - source: runs
+    target: runs
+    readonly: false

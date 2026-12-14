@@ -1,0 +1,36 @@
+# PyTorch with CUDA as the base of a kastl VM.
+#
+# The image brings the CUDA runtime, cuDNN and PyTorch, but no NVIDIA driver: libcuda and
+# nvidia-smi come from kastl's read-only GPU bundle at /usr/local/nvidia (vm.gpu), like the
+# NVIDIA Container Toolkit provides them for containers. Do not install a driver package
+# (nvidia-driver-*, libnvidia-compute-*) here: a second libcuda would not match the kernel module.
+#
+# CUDA 13.x needs driver 580 or newer; kastl's pinned driver (620.73.04) runs it.
+FROM docker.io/pytorch/pytorch:2.15.0-cuda13.2-cudnn9-runtime
+
+# Required by kastl: sshd for ssh/Zed access, git for the repository copy.
+# git-lfs checks out LFS files (datasets, weights) in the VM.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        openssh-server \
+        git \
+        git-lfs \
+        ca-certificates \
+        curl \
+        nano \
+    && rm -rf /var/lib/apt/lists/*
+
+# The PyTorch images run as root; kastl logs in as this user. Ubuntu base images may ship a
+# user "ubuntu" with UID 1000, which is removed so the login user gets it.
+RUN (userdel -r ubuntu 2>/dev/null || true) \
+    && useradd -m -u 1000 -s /bin/bash dev
+
+USER dev
+WORKDIR /home/dev
+
+# pip installs of the project go to ~/.local (on the persistent data disk). The image uses
+# Ubuntu's system Python, which refuses pip installs (PEP 668, "externally managed");
+# installs with --user do not touch the system packages, so allow them.
+ENV PIP_BREAK_SYSTEM_PACKAGES=1
+ENV PATH=$PATH:/home/dev/.local/bin
+ENV EDITOR=nano

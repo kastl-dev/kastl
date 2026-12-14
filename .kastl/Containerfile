@@ -1,0 +1,61 @@
+FROM docker.io/golang:1.27-alpine3.24
+
+# Load security patches.
+RUN apk upgrade --update-cache --available
+
+# Required by kastl: sshd for Zed/ssh access, git for the repository copy,
+# git-lfs to check out LFS files (objects are transferred via git-lfs-transfer).
+# Podman runs natively in the VM (own kernel), so no fuse-overlayfs or
+# container-in-container storage tweaks are needed.
+# Host runtime of kastl itself, to start VMs inside the VM (vm.nested in config.yaml):
+# mkfs.ext4 (e2fsprogs), ssh, passt (internet), virtiofsd and util-linux unshare (mounts;
+# busybox unshare lacks the long options). /dev/kvm is made usable by the agent.
+# gnupg, xz: task build verifies the signatures of the kernel.org tarballs it downloads.
+# Alpine's go-task generates its bash completion for "go-task"; register it for the task symlink.
+RUN apk add --no-cache \
+        openssh-server \
+        git \
+        git-lfs \
+        \
+        bash \
+        bash-completion \
+        ca-certificates \
+        curl \
+        nano \
+        rsync \
+        \
+        build-base \
+        go-task \
+        gnupg \
+        xz \
+        \
+        podman \
+        \
+        e2fsprogs \
+        openssh-client-default \
+        passt \
+        util-linux-misc \
+        virtiofsd \
+    && ln -s /usr/bin/go-task /usr/local/bin/task \
+    && task --completion bash | sed 's/TASK_EXE:-go-task/TASK_EXE:-task/' \
+        > /usr/share/bash-completion/completions/task
+
+ENV EDITOR=nano
+
+# Development user. The guest agent assigns subordinate IDs for rootless podman and
+# unlocks the locked password so that public key logins via sshd work.
+RUN addgroup -g 1000 dev \
+    && adduser -D -u 1000 -G dev -s /bin/bash dev
+
+# From here run as user.
+USER dev
+WORKDIR /home/dev
+
+ENV GOPATH=/home/dev/go
+ENV PATH=$PATH:/home/dev/go/bin:/home/dev/.local/bin
+
+# Go development tools: gopls (Zed LSP), dlv (debugger), staticcheck (linter).
+RUN go install golang.org/x/tools/gopls@latest \
+    && go install github.com/go-delve/delve/cmd/dlv@latest \
+    && go install honnef.co/go/tools/cmd/staticcheck@latest \
+    && go clean -cache -modcache

@@ -1,0 +1,2 @@
+# Installed by run.onCreate into ~/.local of the VM (torch comes with the image).
+tensorboard

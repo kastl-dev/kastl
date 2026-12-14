@@ -1,0 +1,113 @@
+version: "3"
+
+includes:
+  third-party:
+    taskfile: ./third_party/Taskfile.yml
+    dir: ./third_party
+
+vars:
+  BIN_DIR: "{{.ROOT_DIR}}/bin"
+  ASSETS_DIR: "{{.ROOT_DIR}}/internal/embedded/assets"
+  PACKED_DIR: "{{.ROOT_DIR}}/internal/embedded/packed"
+  # Download directory of this repository's GitHub releases.
+  RELEASE_BASE_URL: https://github.com/kastl-dev/kastl/releases/download
+  # Where the kastl being built downloads its GPU bundle from (<GPU_RELEASE_URL>/<bundle>) if none
+  # is installed. Empty for a plain 'task build': there is no release for it, its kastl uses only
+  # an installed bundle or the one next to it in bin/. 'task release' sets it to
+  # <RELEASE_BASE_URL>/<version>, the release that the bundle is uploaded to.
+  GPU_RELEASE_URL: ""
+  RELEASE_DIR: "{{.ROOT_DIR}}/build/release"
+  # Version compiled into bin/kastl (kastl version, kastl ui header). 'task release' passes its own.
+  KASTL_VERSION:
+    sh: git describe --tags --always --dirty 2>/dev/null || echo devel
+
+tasks:
+  build:
+    desc: Build bin/kastl with embedded cloud-hypervisor, kernel and guest agent
+    run: once
+    deps: [third-party:build]
+    env:
+      CGO_ENABLED: "0"
+    cmds:
+      - mkdir -p "{{.BIN_DIR}}" "{{.ASSETS_DIR}}"
+      # Guest init process, embedded into kastl. Static because it runs in arbitrary images.
+      - go build -ldflags="-s -w" -o "{{.ASSETS_DIR}}/kastl-agent" ./cmd/agent
+      # Git LFS SSH transfer server for the guest, embedded into kastl.
+      - go build -ldflags="-s -w" -o "{{.ASSETS_DIR}}/git-lfs-transfer" ./cmd/lfs-transfer
+      # Compress the assets; kastl decompresses them into ~/.cache/kastl/embedded on first use.
+      - >-
+        go run ./cmd/pack-assets "{{.PACKED_DIR}}"
+        "{{.ASSETS_DIR}}/cloud-hypervisor" "{{.ASSETS_DIR}}/vmlinux" "{{.ASSETS_DIR}}/kastl-agent"
+        "{{.ASSETS_DIR}}/git-lfs-transfer" "{{.ASSETS_DIR}}/e2fsck"
+      # The GPU bundle: described in kastl (name, SHA256), the image next to bin/kastl.
+      - go run ./cmd/gpu-bundle "{{.ASSETS_DIR}}/gpu" "{{.PACKED_DIR}}" "{{.BIN_DIR}}" "{{.GPU_RELEASE_URL}}"
+      # kastl with embedded cloud-hypervisor, kernel and agent.
+      - >-
+        go build -tags embedvm
+        -ldflags="-s -w -X github.com/kastl-dev/kastl/internal/version.version={{.KASTL_VERSION}}"
+        -o "{{.BIN_DIR}}/kastl" ./cmd/kastl
+
+  release:
+    desc: Prepare a release of kastl and its GPU bundle in build/release/<version> for upload by hand (version from the git tag)
+    vars:
+      # The nearest tag; on another commit or with uncommitted changes the commit hash is
+      # appended (v1.0.0-1a2b3c4), so such a build never takes the place of the tagged release.
+      VERSION:
+        sh: |
+          tag=$(git describe --tags --abbrev=0 2>/dev/null) || exit 0
+          if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD; then
+            tag="$tag-$(git rev-parse --short HEAD)"
+          fi
+          echo "$tag"
+    preconditions:
+      - sh: '[ -n "{{.VERSION}}" ]'
+        msg: "no git tag: tag the commit to release first (git tag v1.0.0)"
+      - sh: echo "{{.VERSION}}" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]*$'
+        msg: "the tag {{.VERSION}} is no plain version like v1.0.0"
+    cmds:
+      # kastl downloads the bundle from the release it is published in, if none is installed.
+      - task: build
+        vars:
+          GPU_RELEASE_URL: "{{.RELEASE_BASE_URL}}/{{.VERSION}}"
+          KASTL_VERSION: "{{.VERSION}}"
+      - rm -rf "{{.RELEASE_DIR}}/{{.VERSION}}"
+      - mkdir -p "{{.RELEASE_DIR}}/{{.VERSION}}"
+      - cp "{{.BIN_DIR}}/kastl" "{{.BIN_DIR}}"/kastl-gpu-*.img "{{.RELEASE_DIR}}/{{.VERSION}}/"
+      - cd "{{.RELEASE_DIR}}/{{.VERSION}}" && sha256sum kastl kastl-gpu-*.img > SHA256SUMS
+      - |
+        echo "==> Release {{.VERSION}} of $(git rev-parse --short HEAD) in {{.RELEASE_DIR}}/{{.VERSION}}:"
+        ls -lh "{{.RELEASE_DIR}}/{{.VERSION}}"
+        echo "Create a release with the tag {{.VERSION}} on this commit and upload all files;"
+        echo "kastl downloads the GPU bundle from {{.RELEASE_BASE_URL}}/{{.VERSION}}/<bundle>."
+        echo "The bundle holds NVIDIA's proprietary userland: publish it only where its license allows."
+
+  clean:
+    desc: Remove all build outputs; the next 'task build' rebuilds everything from scratch
+    cmds:
+      - task: third-party:clean
+      # Task checksums, so no step is skipped as up to date.
+      - rm -rf "{{.BIN_DIR}}" "{{.ASSETS_DIR}}" "{{.PACKED_DIR}}" "{{.ROOT_DIR}}/.task"
+
+  test:
+    desc: Run all tests (Go tests, with embedded assets, end-to-end VM tests)
+    cmds:
+      - task: test:go
+      - task: test:embedded
+      - task: test:e2e
+
+  test:go:
+    desc: Run the Go tests (without embedded assets, no build needed)
+    cmds:
+      - go test ./...
+
+  test:embedded:
+    desc: Run tests including the embedded assets
+    deps: [build]
+    cmds:
+      - go test -tags embedvm ./...
+
+  test:e2e:
+    desc: Run the end-to-end tests that boot real VMs (needs /dev/kvm, podman, internet)
+    deps: [build]
+    cmds:
+      - go test -tags e2e -v -count=1 -timeout 60m ./tests/ {{.CLI_ARGS}}

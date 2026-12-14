@@ -1,0 +1,114 @@
+# Copyright © 2025 Meta Platforms, Inc.
+#
+# SPDX-License-Identifier: Apache-2.0
+#
+# Workload assets required by integration tests.
+# Use scripts/fetch_workloads.py to download them before running tests.
+
+assets:
+  # Firmware
+  - filename: hypervisor-fw
+    url: https://github.com/cloud-hypervisor/rust-hypervisor-firmware/releases/download/0.5.0/hypervisor-fw
+    sha1: 540ac358429305d7aa94e15363665d1c9d845982
+    arch: [x86_64]
+    test: [integration]
+
+  - filename: CLOUDHV.fd
+    url: https://github.com/cloud-hypervisor/edk2/releases/download/ch-1e1b96f126/CLOUDHV.fd
+    sha1: fb2e6834cc482c80a45766f6dcf12474f4fcb74e
+    arch: [x86_64]
+    test: [integration, vfio, windows]
+
+  - filename: CLOUDHV_EFI.fd
+    url: https://github.com/cloud-hypervisor/edk2/releases/download/ch-97eeb7b09/CLOUDHV_EFI.fd
+    sha256: 13cf4eddc44f3fac4e223b54bcf958de99539297fee8b61cca2605ab5b5009fb
+    arch: [aarch64]
+    test: [integration, windows]
+
+  # Oak stage0
+  - filename: stage0_bin
+    url: https://storage.googleapis.com/oak-files/sha2-256:8cbdac566f22b71d2209bba951f5679b22155e25599f81053be5e5bbae9b2ed5
+    sha256: 8cbdac566f22b71d2209bba951f5679b22155e25599f81053be5e5bbae9b2ed5
+    arch: [x86_64]
+    test: [cvm]
+
+  # Guest images
+  - filename: jammy-server-cloudimg-amd64-custom-20241017-0.qcow2
+    url: https://ch-images.azureedge.net/jammy-server-cloudimg-amd64-custom-20241017-0.qcow2
+    sha1: 5f10738920efb74f0bf854cadcd1b1fd544e49c8
+    arch: [x86_64]
+    test: [integration, cvm, rate-limiter, metrics]
+
+  - filename: jammy-server-cloudimg-arm64-custom-20220329-0.raw
+    url: https://ch-images.azureedge.net/jammy-server-cloudimg-arm64-custom-20220329-0.raw
+    sha1: 1f2b71be43b8f748f01306c4454e5c921343faa4
+    arch: [aarch64]
+    test: [integration]
+
+  - filename: jammy-server-cloudimg-arm64-custom-20220329-0.qcow2
+    url: https://ch-images.azureedge.net/jammy-server-cloudimg-arm64-custom-20220329-0.qcow2
+    sha1: 7118f4d4cad18c8357bc2ad9824a50f9a82a860a
+    arch: [aarch64]
+    test: [integration]
+
+  # Alpine minirootfs
+  - filename: alpine-minirootfs-x86_64.tar.gz
+    url: http://dl-cdn.alpinelinux.org/alpine/v3.11/releases/x86_64/alpine-minirootfs-3.11.3-x86_64.tar.gz
+    sha1: d4a44acc6014d5f83dea1c625c43d677a95fa75f
+    arch: [x86_64]
+    test: [integration]
+
+  - filename: alpine-minirootfs-aarch64.tar.gz
+    url: http://dl-cdn.alpinelinux.org/alpine/v3.11/releases/aarch64/alpine-minirootfs-3.11.3-aarch64.tar.gz
+    sha1: e4addb6e212a298144f9eb0eb6e36019d013f0e7
+    arch: [aarch64]
+    test: [integration]
+
+  # Kernels
+  - filename: vmlinux-x86_64
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261009/vmlinux-x86_64
+    sha256: edfeb8a8a6c04ff2979e9f1c700feaa29b8f564f952261834ef0b7d2e673a853
+    arch: [x86_64]
+    test: [integration, rate-limiter, metrics]
+
+  - filename: bzImage-x86_64
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261009/bzImage-x86_64
+    sha256: 40f5ac32a703528a850dd2cedb3de5cb5bfc383c5abbff1424a135d7a85bec35
+    arch: [x86_64]
+    test: [integration, cvm]
+
+  - filename: Image-arm64
+    url: https://github.com/cloud-hypervisor/linux/releases/download/ch-release-v7.2.8-20261009/Image-arm64
+    sha256: 8f8f3d5a983809f87a4e1e9a13053a3361fda47ef04e09c771a41c5e037cb6c2
+    arch: [aarch64]
+    test: [integration, metrics]
+
+  # Previous release binaries for live-upgrade tests. Keep each ch-remote
+  # version in sync with its corresponding cloud-hypervisor version.
+  - filename: cloud-hypervisor-static
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v52.0/cloud-hypervisor-static
+    sha256: 829af01ff075bb96c4f183905134c453a88d68cbabdc6b87df21098842581ee9
+    executable: true
+    arch: [x86_64]
+    test: [integration]
+
+  - filename: ch-remote-static
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v52.0/ch-remote-static
+    sha256: d4e8709ed3ef8ba5c66d98770342a2d7c3c96174cfa9c5ae9e3e55de999869a3
+    executable: true
+    arch: [x86_64]
+    test: [integration]
+
+  - filename: cloud-hypervisor-static-aarch64
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.0/cloud-hypervisor-static-aarch64
+    sha256: f192b510eea1c710cbc439d716bb0573c223fc463dbe3e6523788a2b7ef62850
+    executable: true
+    arch: [aarch64]
+    test: [integration]
+
+  - filename: ch-remote-static-aarch64
+    url: https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v52.0/ch-remote-static-aarch64
+    sha256: 94d1dbcae65df9be8e5a2ec6ded9c6f8cbc1b3a0b95f199450146cdb9fb1b5bb
+    executable: true
+    arch: [aarch64]
+    test: [integration]

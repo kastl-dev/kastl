@@ -1,0 +1,4 @@
+repo=https://github.com/cloud-hypervisor/cloud-hypervisor.git
+tag=v55.0
+commit=96bd3afd6d618102dcd4ca4782276468bb62f3ab
+signature=ssh

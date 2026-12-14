@@ -1,0 +1,20 @@
+.*
+!.gitignore
+!.gitattributes
+!.kastl
+!.containerignore
+!.zedignore
+!.editorconfig
+!.python-version
+/bin
+/build
+/tmp
+
+# Vendored sources are committed completely, including their dotfiles (e.g. .cargo/config.toml).
+!/third_party/**/.*
+# Task's checksum cache of third_party/Taskfile.yml (after the rule above, which matches it too).
+/third_party/.task/
+
+# Build artifacts embedded into bin/kastl (task build).
+/internal/embedded/assets/
+/internal/embedded/packed/

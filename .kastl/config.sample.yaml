@@ -1,0 +1,114 @@
+# Sample kastl configuration with all available options.
+# Copy to .kastl/config.yaml and adjust. Only "name" is required; all other values
+# shown here are the defaults unless noted otherwise.
+#
+# Machine-specific settings (e.g. more CPUs) belong into the local override instead:
+# 'kastl config edit' (~/.config/kastl/vms/<vm-id>.yaml, never part of the repository).
+#
+# Security note: this file is part of the repository, which is synced back from the VM.
+# It is therefore untrusted. kastl never runs host commands from it, never substitutes host
+# variables and only accepts host paths inside the project folder.
+
+# VM name (lowercase letters and digits, separated by '.', '_' or '-'; an OCI image name
+# component). Used for the SSH host alias "kastl-<name>",
+# image tags and the state directories. Required.
+name: myproject
+
+build:
+  # Containerfile, relative to .kastl/. Must stay inside the project folder.
+  # The image must contain openssh-server and git.
+  containerfile: Containerfile
+  # Build context, relative to .kastl/. Must stay inside the project folder.
+  # Default: .kastl/ itself. ".." uses the project root.
+  context: .
+
+vm:
+  # Number of virtual CPUs.
+  cpus: 2
+  # Guest memory (K, M, G, T; binary units). Memory the guest does not use goes back to the host;
+  # up to half of it holds compressed swap (zram), so short peaks above the size still fit.
+  memory: 4G
+  # Size of the sparse root disk. Recreated on every build.
+  rootDisk: 20G
+  # Size of the sparse persistent data disk mounted at /home (holds the repository copy).
+  # Applies to new data disks; to grow an existing one, set it in the local override.
+  dataDisk: 50G
+  # Optional uncompressed kernel (vmlinux), relative to the project folder.
+  # Empty: the kernel embedded in kastl (built from the vendored kernel.org source).
+  kernel: ""
+  # Expose hardware virtualization (VMX/SVM) to the VM, so it can run VMs itself
+  # (/dev/kvm in the VM, usable by the login user). Default: false.
+  # Requires nested KVM on the host ('options kvm_amd nested=1' or kvm_intel); without it
+  # 'kastl start' warns and the VM has no /dev/kvm. Nested virtualization enlarges the
+  # attack surface of the host kernel's KVM for code in the VM; enable it only if needed.
+  nested: false
+  # Needs an NVIDIA GPU (CUDA). Only declares the need: 'kastl start' picks a free GPU that root
+  # set up for passthrough ('sudo kastl gpu setup'), or the one pinned in the local override
+  # (vm.gpus, see 'kastl gpu list'); this file never names a device. The image needs glibc and no
+  # NVIDIA driver package (kastl provides the driver). Default: false.
+  gpu: false
+
+ssh:
+  # Host port on 127.0.0.1 for SSH into the VM.
+  # Default (0 or unset): allocated on the first 'kastl start' (free port in 2200-2999,
+  # derived from the VM ID) and kept for this VM. A fixed port is shared by all
+  # clones of the repository, so leave it unset if you work with several copies.
+  port: 2201
+  # Guest login user. Empty: the USER of the image, or root if none is set.
+  user: dev
+
+network:
+  # Outbound internet access via passt. Private destinations (LAN, VPNs such as NetBird,
+  # link-local, loopback, routes of the host that do not lead to the internet) stay blocked
+  # unless listed in allowPrivate. false: the VM has no network device at all
+  # (SSH and forwarded ports still work, they use vsock).
+  internet: true
+  # Guest TCP ports made available on 127.0.0.1 of the host (same port number): ports or
+  # inclusive ranges, at most 1024 ports in all. Default: none.
+  forwardPorts:
+    - 8080
+    - 5173
+    - "9000-9010"
+  # Blocked destinations the VM may reach anyway: IP addresses, CIDR prefixes (at most /8,
+  # IPv6 /16) or host names, resolved on the host at every start (e.g. an internal Git server
+  # behind a VPN). The merge review marks changes to this file. Default: none.
+  allowPrivate:
+    - git.example.internal
+    - 192.168.1.0/24
+
+# Additional environment for SSH sessions and login shells in the VM.
+# Values are taken literally (no ${localEnv:...} substitution). Default: none.
+env:
+  GOFLAGS: -mod=mod
+  EDITOR: vim
+
+# Commands run inside the VM, in the repository directory (~/src/<repo>).
+# Each may be a string (interpreted by sh) or a list (exec form). Default: none.
+run:
+  # Once, after the repository has been copied into a new VM.
+  # Retried on the next "kastl start" if it fails.
+  onCreate: [go, mod, download]
+  # On every "kastl start".
+  onStart: echo "VM ready"
+
+# Project subdirectories shared into the VM via virtiofs. Default: none.
+# source: relative to the project folder, created if missing. Must not be the project
+#         folder itself, .git, .kastl or contain a .git entry. Symlinks must not leave the project.
+# target: relative path: inside the repository copy in the VM (~/src/<repo>), not ., .git or .kastl.
+#         Missing directories are created for the login user.
+#         absolute path: no "..", not /, /home, /var, the home or ~/src/<dir> itself, not .git or
+#         .kastl of a repository below ~/src, and not in /bin, /boot, /dev, /etc, /lib*, /proc,
+#         /root, /run, /sbin, /sys, /tmp, /usr, /var/lib, /var/log, /var/run, /var/tmp.
+# readonly: default true. Writable mounts let the VM change host files without review,
+#           so prefer ignored directories such as build/. They must not contain Git
+#           repositories: kastl start refuses them, and kastl renames those the VM creates.
+mounts:
+  # Build output of the VM, available in bin/ on the host.
+  - source: bin
+    target: bin
+    readonly: false
+  - source: build/cache
+    target: /home/dev/.cache/build
+    readonly: false
+  - source: testdata
+    target: /srv/testdata

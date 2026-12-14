@@ -1,0 +1,186 @@
+fuse: report host changes on virtiofs shares to fsnotify
+
+virtiofs has no channel for the host to push notifications to the guest, so
+files the host changes on a shared directory are invisible to inotify/fanotify
+watchers in the guest (editors, file watchers of dev servers).
+
+dev-agent learns about host changes over vsock and passes each one in with the
+FUSE_IOC_REMOTE_NOTIFY ioctl on the parent directory. The kernel expires the
+cached entry and attributes (and the page cache for modifications), so the next
+access sees the host state, and generates the matching fsnotify event.
+
+Not part of upstream Linux.
+
+diff --git a/fs/fuse/dir.c b/fs/fuse/dir.c
+--- a/fs/fuse/dir.c
++++ b/fs/fuse/dir.c
+@@ -17,6 +17,8 @@
+ #include <linux/slab.h>
+ #include <linux/xattr.h>
+ #include <linux/iversion.h>
++#include <linux/fsnotify.h>
++#include <linux/compat.h>
+ #include <linux/posix_acl.h>
+ #include <linux/security.h>
+ #include <linux/types.h>
+@@ -1760,11 +1762,124 @@
+ 	return err;
+ }
+ 
++/* Events a host change can be reported as, see fuse_dir_remote_notify(). */
++#define FUSE_REMOTE_NOTIFY_EVENTS (FS_MODIFY | FS_ATTRIB | FS_CLOSE_WRITE | \
++				   FS_MOVED_FROM | FS_MOVED_TO | FS_CREATE | \
++				   FS_DELETE)
++/* Events that also concern watchers of the child itself. */
++#define FUSE_REMOTE_NOTIFY_CHILD_EVENTS (FS_MODIFY | FS_ATTRIB | FS_CLOSE_WRITE)
++
++/*
++ * Report a change the host made on the shared directory. virtiofs has no channel
++ * for the host to push notifications, so the guest learns about such changes out
++ * of band and passes them in here: the cached entry and attributes are expired,
++ * so the next access sees the host state, and the matching fsnotify event is
++ * generated for inotify/fanotify watchers in the guest.
++ */
++static long fuse_dir_remote_notify(struct file *file, void __user *argp)
++{
++	struct dentry *parent = file->f_path.dentry;
++	struct inode *dir = file_inode(file);
++	struct fuse_conn *fc = get_fuse_conn(dir);
++	struct fuse_remote_notify arg;
++	struct inode *child = NULL;
++	struct fuse_inode *fi;
++	struct dentry *entry;
++	struct qstr name;
++	u32 events, mask;
++	size_t len;
++
++	if (!capable(CAP_SYS_ADMIN))
++		return -EPERM;
++	if (fuse_is_bad(dir))
++		return -EIO;
++	if (copy_from_user(&arg, argp, sizeof(arg)))
++		return -EFAULT;
++
++	events = arg.mask & ~FS_ISDIR;
++	if (!events || (events & ~FUSE_REMOTE_NOTIFY_EVENTS))
++		return -EINVAL;
++
++	len = strnlen(arg.name, sizeof(arg.name));
++	if (len == sizeof(arg.name))
++		return -ENAMETOOLONG;
++
++	if (len == 0) {
++		/* Change of the directory itself, e.g. after lost events. */
++		if (events & ~FUSE_REMOTE_NOTIFY_CHILD_EVENTS)
++			return -EINVAL;
++		fuse_dir_changed(dir);
++		fsnotify_dentry(parent, events);
++		return 0;
++	}
++
++	if (memchr(arg.name, '/', len) || (len == 1 && arg.name[0] == '.') ||
++	    (len == 2 && arg.name[0] == '.' && arg.name[1] == '.'))
++		return -EINVAL;
++
++	name = (struct qstr)QSTR_INIT(arg.name, len);
++	name.hash = full_name_hash(parent, name.name, name.len);
++
++	inode_lock_nested(dir, I_MUTEX_PARENT);
++	fuse_dir_changed(dir);
++	entry = d_lookup(parent, &name);
++	if (entry) {
++		/* Revalidate on the next lookup; no d_invalidate(), which would detach mounts. */
++		fuse_invalidate_entry_cache(entry);
++		if (d_really_is_positive(entry))
++			child = igrab(d_inode(entry));
++		dput(entry);
++	}
++	inode_unlock(dir);
++
++	mask = arg.mask;
++	if (child) {
++		/*
++		 * As fuse_reverse_inval_inode(): a getattr reply already in flight
++		 * carries the state before the change and must not refill the cache.
++		 */
++		fi = get_fuse_inode(child);
++		spin_lock(&fi->lock);
++		fi->attr_version = atomic64_inc_return(&fc->attr_version);
++		spin_unlock(&fi->lock);
++		fuse_invalidate_attr(child);
++		forget_all_cached_acls(child);
++		if (S_ISREG(child->i_mode) && (events & (FS_MODIFY | FS_CLOSE_WRITE)))
++			/* As FUSE_NOTIFY_INVAL_INODE: dirty (mmap) pages are written back first. */
++			invalidate_inode_pages2(child->i_mapping);
++		if (S_ISDIR(child->i_mode))
++			mask |= FS_ISDIR;
++	}
++
++	if (fsnotify_sb_has_watchers(dir->i_sb)) {
++		if (child && !(events & ~FUSE_REMOTE_NOTIFY_CHILD_EVENTS))
++			/* To watchers of the child and of the directory, as fsnotify_parent(). */
++			fsnotify(mask | FS_EVENT_ON_CHILD, child, FSNOTIFY_EVENT_INODE,
++				 dir, &name, child, 0);
++		else
++			/*
++			 * Directory entry event. An entry that is not cached is not
++			 * looked up (a FUSE round trip per event); the directory
++			 * stands in as event data. inotify only uses the directory
++			 * mark and the name and is unaffected; fanotify FID modes and
++			 * audit watches would attribute the event to the directory.
++			 */
++			fsnotify(mask, child ? child : dir, FSNOTIFY_EVENT_INODE,
++				 dir, &name, NULL, arg.cookie);
++	}
++
++	iput(child);
++	return 0;
++}
++
+ static long fuse_dir_ioctl(struct file *file, unsigned int cmd,
+ 			    unsigned long arg)
+ {
+ 	struct fuse_conn *fc = get_fuse_conn(file->f_mapping->host);
+ 
++	if (cmd == FUSE_IOC_REMOTE_NOTIFY)
++		return fuse_dir_remote_notify(file, (void __user *)arg);
++
+ 	/* FUSE_IOCTL_DIR only supported for API version >= 7.18 */
+ 	if (fc->minor < 18)
+ 		return -ENOTTY;
+@@ -1777,6 +1892,9 @@
+ {
+ 	struct fuse_conn *fc = get_fuse_conn(file->f_mapping->host);
+ 
++	if (cmd == FUSE_IOC_REMOTE_NOTIFY)
++		return fuse_dir_remote_notify(file, compat_ptr(arg));
++
+ 	if (fc->minor < 18)
+ 		return -ENOTTY;
+ 
+diff --git a/include/uapi/linux/fuse.h b/include/uapi/linux/fuse.h
+--- a/include/uapi/linux/fuse.h
++++ b/include/uapi/linux/fuse.h
+@@ -1140,6 +1140,22 @@
+ #define FUSE_DEV_IOC_BACKING_CLOSE	_IOW(FUSE_DEV_IOC_MAGIC, 2, uint32_t)
+ #define FUSE_DEV_IOC_SYNC_INIT		_IO(FUSE_DEV_IOC_MAGIC, 3)
+ 
++/*
++ * Report a change the host made directly on a shared directory (virtiofs), which
++ * the guest kernel cannot see otherwise. Issued on an open directory of the
++ * filesystem: expires the cached entry @name (or the directory itself if @name
++ * is empty) and generates the fsnotify event @mask (IN_* values) for it.
++ * Requires CAP_SYS_ADMIN. Not part of upstream Linux.
++ */
++struct fuse_remote_notify {
++	uint32_t	mask;
++	uint32_t	cookie;
++	char		name[256];
++};
++
++#define FUSE_IOC_REMOTE_NOTIFY		_IOW(FUSE_DEV_IOC_MAGIC, 0x80, \
++					     struct fuse_remote_notify)
++
+ struct fuse_lseek_in {
+ 	uint64_t	fh;
+ 	uint64_t	offset;

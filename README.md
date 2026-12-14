@@ -15,10 +15,14 @@ conventions)
 
 ## Install
 
-Linux on x86_64 with KVM. Download `kastl` and `SHA256SUMS` from the
-[latest release](https://github.com/kastl-dev/kastl/releases/latest), then:
+Linux on x86_64 with KVM. Download `kastl`, `SHA256SUMS` and `SHA256SUMS.sig` from the
+[latest release](https://github.com/kastl-dev/kastl/releases/latest), then verify the release
+signature (SSH key `SHA256:p4h61dytz4gZ13wKtlb2h5eCefpq2KPhXQH5ellJLJs`, also in
+[release-signers](release-signers)) and the checksums:
 
 ```sh
+echo 'kastl-release ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBujRfshC2pp2xHseOMsJYuCVeag3UPwISUob9e84JbM' > kastl-signers
+ssh-keygen -Y verify -f kastl-signers -I kastl-release -n file -s SHA256SUMS.sig < SHA256SUMS
 sha256sum --check --ignore-missing SHA256SUMS
 sudo install -m 0755 kastl /usr/local/bin/kastl
 kastl setup                  # once: include the kastl hosts in ~/.ssh/config

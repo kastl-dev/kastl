@@ -413,9 +413,10 @@ and emits fsnotify events) on the directory opened below the share root without 
   `~/.local/share/kastl/gpu/` holds besides it (`gpu.StaleBundles`: other builds, a copy of the one
   in use elsewhere): a release and a self-built kastl share the directory. URL: only `task release`
   records one (`<RELEASE_BASE_URL>/<version>/<bundle>`, version from the git tag: kastl and bundle
-  are one GitHub release, uploaded by hand); a plain `task build` has none. `KASTL_GPU_BUNDLE_URL`
-  overrides it. It is attached read-only with serial `kastl-gpu`; a custom `vm.kernel` is refused
-  with GPUs.
+  are one GitHub release, uploaded by hand, its `SHA256SUMS` signed by `task release:sign` with the
+  SSH key in `release-signers`; the bundle needs no own signature, kastl pins its SHA256); a plain
+  `task build` has none. `KASTL_GPU_BUNDLE_URL` overrides it. It is attached read-only with serial
+  `kastl-gpu`; a custom `vm.kernel` is refused with GPUs.
 - Agent (`internal/agent/gpu.go`, before sshd and containers): mounts the bundle at
   `/usr/local/nvidia` (the NVIDIA Container Toolkit layout, CUDA images find `lib64/` via their
   `LD_LIBRARY_PATH`), sets `firmware_class.path`, loads the modules (`finit_module`), creates

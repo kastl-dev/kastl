@@ -17,6 +17,20 @@ vars:
   # <RELEASE_BASE_URL>/<version>, the release that the bundle is uploaded to.
   GPU_RELEASE_URL: ""
   RELEASE_DIR: "{{.ROOT_DIR}}/build/release"
+  # Version of 'task release' and 'task release:sign': the nearest tag; on another commit or with
+  # uncommitted changes the commit hash is appended (v1.0.0-1a2b3c4), so such a build never takes
+  # the place of the tagged release.
+  RELEASE_VERSION:
+    sh: |
+      tag=$(git describe --tags --abbrev=0 2>/dev/null) || exit 0
+      if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD; then
+        tag="$tag-$(git rev-parse --short HEAD)"
+      fi
+      echo "$tag"
+  # Release signing: users verify SHA256SUMS.sig with this allowed-signers file (ssh-keygen -Y
+  # verify, namespace "file"); the README shows the same key.
+  RELEASE_SIGNERS: "{{.ROOT_DIR}}/release-signers"
+  RELEASE_PRINCIPAL: kastl-release
   # Version compiled into bin/kastl (kastl version, kastl ui header). 'task release' passes its own.
   KASTL_VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo devel
@@ -50,15 +64,7 @@ tasks:
   release:
     desc: Prepare a release of kastl and its GPU bundle in build/release/<version> for upload by hand (version from the git tag)
     vars:
-      # The nearest tag; on another commit or with uncommitted changes the commit hash is
-      # appended (v1.0.0-1a2b3c4), so such a build never takes the place of the tagged release.
-      VERSION:
-        sh: |
-          tag=$(git describe --tags --abbrev=0 2>/dev/null) || exit 0
-          if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD; then
-            tag="$tag-$(git rev-parse --short HEAD)"
-          fi
-          echo "$tag"
+      VERSION: "{{.RELEASE_VERSION}}"
     preconditions:
       - sh: '[ -n "{{.VERSION}}" ]'
         msg: "no git tag: tag the commit to release first (git tag v1.0.0)"
@@ -80,6 +86,50 @@ tasks:
         echo "Create a release with the tag {{.VERSION}} on this commit and upload all files;"
         echo "kastl downloads the GPU bundle from {{.RELEASE_BASE_URL}}/{{.VERSION}}/<bundle>."
         echo "The bundle holds NVIDIA's proprietary userland: publish it only where its license allows."
+        echo "Sign it on the machine with the release key before uploading: task release:sign"
+
+  release:sign:
+    desc: Sign SHA256SUMS of build/release/<version> with the SSH release key (SIGNING_KEY=…, default git's user.signingkey)
+    vars:
+      VERSION: "{{.RELEASE_VERSION}}"
+      DIR: "{{.RELEASE_DIR}}/{{.VERSION}}"
+    preconditions:
+      - sh: '[ -f "{{.DIR}}/SHA256SUMS" ]'
+        msg: "no {{.DIR}}/SHA256SUMS: run 'task release' first"
+    env:
+      # Path of the key (private, or public with the private half in ssh-agent) or, like git,
+      # a literal "key::ssh-ed25519 ..." whose private half is in ssh-agent. Set on the command
+      # line (not a task var: those would shadow it).
+      KEY: "{{.SIGNING_KEY}}"
+    cmds:
+      - rm -f "{{.DIR}}/SHA256SUMS.sig"
+      - |
+        set -eu
+        key=$KEY
+        [ -n "$key" ] || key=$(git config --get user.signingkey || true)
+        if [ -z "$key" ]; then
+          echo "no signing key: set git's user.signingkey or pass SIGNING_KEY=<path>" >&2
+          exit 1
+        fi
+        case "$key" in
+          key::*)
+            pub=$(mktemp)
+            trap 'rm -f "$pub"' EXIT
+            printf '%s\n' "${key#key::}" > "$pub"
+            ssh-keygen -Y sign -n file -f "$pub" -U "{{.DIR}}/SHA256SUMS"
+            ;;
+          '~/'*)
+            ssh-keygen -Y sign -n file -f "$HOME/${key#\~/}" "{{.DIR}}/SHA256SUMS"
+            ;;
+          *)
+            ssh-keygen -Y sign -n file -f "$key" "{{.DIR}}/SHA256SUMS"
+            ;;
+        esac
+      # Fails if the key is not the published one: users could not verify the signature.
+      - >-
+        ssh-keygen -Y verify -f "{{.RELEASE_SIGNERS}}" -I "{{.RELEASE_PRINCIPAL}}" -n file
+        -s "{{.DIR}}/SHA256SUMS.sig" < "{{.DIR}}/SHA256SUMS"
+      - echo "==> Signed {{.DIR}}/SHA256SUMS; upload SHA256SUMS.sig with the other files."
 
   clean:
     desc: Remove all build outputs; the next 'task build' rebuilds everything from scratch

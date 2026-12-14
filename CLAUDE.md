@@ -22,7 +22,12 @@ task third-party:vendor   # only when bumping cloud-hypervisor: fetch source, ve
 task third-party:pin      # only when bumping kernel/e2fsprogs: verify signature + commit, print SHA256
 task release        # build/release/<version>: kastl + GPU bundle + SHA256SUMS for upload by hand;
                     # version = git tag, plus commit hash if not on the tag or uncommitted changes
+task release:sign   # on the host with the release key: SHA256SUMS.sig (ssh-keygen -Y sign,
+                    # namespace "file"), checked against release-signers; README pins that key
 ```
+
+Release trust: `kastl` holds the GPU bundle's SHA256, so `SHA256SUMS.sig` covers everything. A new
+release key must change `release-signers` and the key and fingerprint in the README together.
 
 Run a single e2e test: `go test -tags e2e -v -count=1 -run TestVM/push ./tests/`.
 `KASTL_E2E_KEEP=1` keeps the temporary home (VM state, logs); `KASTL_E2E_BIN` tests another binary.

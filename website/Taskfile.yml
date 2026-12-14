@@ -1,0 +1,57 @@
+# The kastl.dev website. Included by the kastl Taskfile as website:* (task website:serve), or run
+# from this directory (task serve). Paths use TASKFILE_DIR: ROOT_DIR is kastl's when included.
+version: "3"
+
+vars:
+  SITE_DIR: "{{.TASKFILE_DIR}}/build/site"
+  # Address of 'task serve'. Port 8080 is forwarded to the host by kastl's .kastl/config.yaml.
+  SERVE_ADDR: '{{.SERVE_ADDR | default "127.0.0.1:8080"}}'
+
+tasks:
+  build:
+    desc: Render the website into website/build/site and check its internal links
+    dir: "{{.TASKFILE_DIR}}"
+    sources:
+      - site/**/*
+      - cmd/**/*.go
+      - internal/**/*.go
+      - go.mod
+      - go.sum
+      - ../docs/**/*
+      - ../.kastl/config.sample.yaml
+      - ../release-signers
+    generates:
+      - build/site/index.html
+    cmds:
+      - go run ./cmd/site build -out "{{.SITE_DIR}}"
+
+  serve:
+    desc: Serve the website on http://{{.SERVE_ADDR}}/, rebuilt on reload when a source changed
+    dir: "{{.TASKFILE_DIR}}"
+    cmds:
+      - go run ./cmd/site serve -out "{{.SITE_DIR}}" -addr "{{.SERVE_ADDR}}"
+
+  test:
+    desc: All website tests (Go tests, then the pages in headless Chromium)
+    cmds:
+      - task: test:go
+      - task: test:browser
+
+  test:go:
+    desc: Website generator tests, including a full build and the link check
+    dir: "{{.TASKFILE_DIR}}"
+    cmds:
+      - go vet ./...
+      - go test ./internal/...
+
+  test:browser:
+    desc: Load every page in headless Chromium (CHROME_BIN), check for errors and layout overflow
+    dir: "{{.TASKFILE_DIR}}"
+    cmds:
+      - go test -count=1 ./tests/...
+
+  clean:
+    desc: Remove the website build output
+    dir: "{{.TASKFILE_DIR}}"
+    cmds:
+      - rm -rf build

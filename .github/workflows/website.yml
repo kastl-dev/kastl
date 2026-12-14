@@ -1,0 +1,76 @@
+# Builds the website (website/) and publishes it to GitHub Pages at kastl.dev.
+# Repository settings → Pages: source "GitHub Actions", custom domain kastl.dev (set there: with
+# Actions deployments GitHub ignores website/site/static/CNAME), "Enforce HTTPS".
+# Deploys every push to master that touches the website or the docs it renders; pull requests only
+# build and test it.
+name: Website
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - website/**
+      - docs/**
+      - .kastl/config.sample.yaml
+      - release-signers
+      - .github/workflows/website.yml
+  pull_request:
+    paths:
+      - website/**
+      - docs/**
+      - .kastl/config.sample.yaml
+      - release-signers
+      - .github/workflows/website.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Pull request builds are superseded by newer pushes; a running deployment is never cancelled
+# (GitHub's recommendation for Pages: a cancelled deployment can leave the site half updated).
+concurrency:
+  group: website-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: website/go.mod
+          cache-dependency-path: website/go.sum
+      - uses: arduino/setup-task@v2
+        with:
+          version: 3.x
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      # Generator tests (full build, link check), then the pages in the runner's Chrome.
+      - run: task test:go
+      - run: task test:browser
+        env:
+          CHROME_BIN: /usr/bin/google-chrome
+      - run: task build
+      - uses: actions/upload-pages-artifact@v4
+        if: github.ref == 'refs/heads/master'
+        with:
+          path: website/build/site
+
+  deploy:
+    # Only master deploys (also for workflow_dispatch on another branch, which the github-pages
+    # environment would reject anyway).
+    if: github.ref == 'refs/heads/master'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

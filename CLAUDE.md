@@ -24,10 +24,19 @@ task release        # bin/release/<version>: kastl + GPU bundle + SHA256SUMS for
                     # version = git tag, plus commit hash if not on the tag or uncommitted changes
 task release:sign   # on the host with the release key: SHA256SUMS.sig (ssh-keygen -Y sign,
                     # namespace "file"), checked against release-signers; README pins that key
+task website:serve  # kastl.dev on http://127.0.0.1:8080/ (forwarded), rebuilt on reload
+task website:test   # website generator tests, link check, pages in headless Chromium
 ```
 
+The website ([website/README.md](website/README.md), own Go module) renders `docs/guide.md`,
+`docs/architecture.md` and `.kastl/config.sample.yaml` as its docs pages and deploys on every push
+to `master` that touches them. Its build fails on relative links to missing files and on broken
+anchors, so renaming a heading means updating the links to it. Its landing page repeats parts of
+the README (install, quick start, commands, security model): change both together.
+
 Release trust: `kastl` holds the GPU bundle's SHA256, so `SHA256SUMS.sig` covers everything. A new
-release key must change `release-signers` and the key and fingerprint in the README together.
+release key must change `release-signers` and the key and fingerprint in the README together (the
+website reads both from `release-signers`).
 
 Run a single e2e test: `go test -tags e2e -v -count=1 -run TestVM/push ./tests/`.
 `KASTL_E2E_KEEP=1` keeps the temporary home (VM state, logs); `KASTL_E2E_BIN` tests another binary.
@@ -183,6 +192,7 @@ internal/termsafe/    neutralizes control/bidi characters in untrusted terminal 
 internal/tui/         merge review and overview (Bubble Tea)
 docs/                 guide.md (user guide), architecture.md (design), logo for the README (copies)
 tests/                end-to-end tests with real VMs (build tag e2e)
+website/              kastl.dev: static site generator, templates, browser tests (own go.mod)
 third_party/          vendored sources, pins, build scripts (kernel, NVIDIA modules + GPU bundle)
 ```
 

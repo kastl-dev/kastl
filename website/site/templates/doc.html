@@ -1,0 +1,56 @@
+{{define "docnav"}}<nav class="docs-nav" aria-label="Documentation">
+  <h2>Documentation</h2>
+  <ul>
+    {{range .Site.Docs}}<li><a href="{{.URL}}"{{if eq $.Section .Slug}} aria-current="page"{{end}}>{{.Nav}}</a></li>
+    {{end}}
+  </ul>
+</nav>{{end}}
+
+{{define "doc.html"}}{{template "head" .}}
+<main id="main" class="docs-layout wrap">
+  <aside class="docs-sidebar">
+    {{template "docnav" .}}
+    {{with .TOC}}
+    <details class="toc" open>
+      <summary>On this page</summary>
+      <ul>
+        {{range .}}<li class="toc-l{{.Level}}"><a href="#{{.ID}}">{{.Text}}</a></li>
+        {{end}}
+      </ul>
+    </details>
+    {{end}}
+  </aside>
+  <article class="prose">
+    {{.Body}}
+    <p class="source-link"><a href="{{.Source}}">View the source of this page on GitHub</a></p>
+  </article>
+</main>
+{{template "footer" .}}{{end}}
+
+{{define "docs.html"}}{{template "head" .}}
+<main id="main" class="docs-layout wrap">
+  <aside class="docs-sidebar">
+    {{template "docnav" .}}
+  </aside>
+  <article class="prose">
+    <h1>Documentation</h1>
+    <p>New to kastl? Start with the <a href="/#install">installation</a> and the quick start, then
+      read the user guide.</p>
+    <div class="doc-list">
+      {{range .Site.Docs}}<a class="card doc-card" href="{{.URL}}">
+        <h2>{{.Nav}}</h2>
+        <p>{{.Summary}}</p>
+      </a>
+      {{end}}
+    </div>
+  </article>
+</main>
+{{template "footer" .}}{{end}}
+
+{{define "404.html"}}{{template "head" .}}
+<main id="main" class="wrap not-found">
+  <h1>Page not found</h1>
+  <p>This page does not exist (anymore). The <a href="/docs/">documentation</a> or the
+    <a href="/">start page</a> might have what you are looking for.</p>
+</main>
+{{template "footer" .}}{{end}}

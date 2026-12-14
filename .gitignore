@@ -6,9 +6,14 @@
 !.zedignore
 !.editorconfig
 !.python-version
+!.github
 /bin
 /build
 /tmp
+
+# Website build output (task website:build) and scratch files.
+/website/build/
+/website/tmp/
 
 # Vendored sources are committed completely, including their dotfiles (e.g. .cargo/config.toml).
 !/third_party/**/.*

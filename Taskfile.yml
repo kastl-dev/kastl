@@ -4,6 +4,10 @@ includes:
   third-party:
     taskfile: ./third_party/Taskfile.yml
     dir: ./third_party
+  # The kastl.dev website (website/README.md): task website:serve, website:build, website:test.
+  website:
+    taskfile: ./website/Taskfile.yml
+    dir: ./website
 
 vars:
   BIN_DIR: "{{.ROOT_DIR}}/bin"

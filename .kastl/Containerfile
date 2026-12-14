@@ -11,6 +11,7 @@ RUN apk upgrade --update-cache --available
 # mkfs.ext4 (e2fsprogs), ssh, passt (internet), virtiofsd and util-linux unshare (mounts;
 # busybox unshare lacks the long options). /dev/kvm is made usable by the agent.
 # gnupg, xz: task build verifies the signatures of the kernel.org tarballs it downloads.
+# chromium + fonts: headless browser tests of the website (task website:test, chromedp).
 # Alpine's go-task generates its bash completion for "go-task"; register it for the task symlink.
 RUN apk add --no-cache \
         openssh-server \
@@ -36,11 +37,16 @@ RUN apk add --no-cache \
         passt \
         util-linux-misc \
         virtiofsd \
+        \
+        chromium \
+        font-liberation \
+        font-noto-emoji \
     && ln -s /usr/bin/go-task /usr/local/bin/task \
     && task --completion bash | sed 's/TASK_EXE:-go-task/TASK_EXE:-task/' \
         > /usr/share/bash-completion/completions/task
 
-ENV EDITOR=nano
+ENV EDITOR=nano \
+    CHROME_BIN=/usr/bin/chromium-browser
 
 # Development user. The guest agent assigns subordinate IDs for rootless podman and
 # unlocks the locked password so that public key logins via sshd work.

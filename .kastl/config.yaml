@@ -11,6 +11,9 @@ vm:
 network:
   # Set to false to run the VM without any network device.
   internet: true
+  # task website:serve: the website on http://127.0.0.1:8080/ of the host.
+  forwardPorts:
+    - 8080
 
 mounts:
   # Build output (task build): binaries built in the VM appear in bin/ on the host.

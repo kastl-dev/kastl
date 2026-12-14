@@ -1,0 +1,216 @@
+{{define "index.html"}}{{template "head" .}}
+<main id="main" class="home">
+
+<section class="hero">
+  <div class="wrap hero-inner">
+    <div class="hero-text">
+      <h1 class="hero-lockup">
+        <picture>
+          <source media="(prefers-color-scheme: dark)" srcset="/kastl-lockup-slogan-color-on-dark.svg">
+          <img alt="kastl – Kastl zua, Ruah is" src="/kastl-lockup-slogan-color.svg" width="370" height="96">
+        </picture>
+      </h1>
+      <p class="tagline">Per-project development VMs. Rootless.</p>
+      <p class="lead">Every project runs in its own <a href="https://www.cloudhypervisor.org/">Cloud Hypervisor</a> VM.
+        The repository lives in the VM as a git copy; what is done there comes back to the host
+        only through <code>git fetch</code> and a review before the merge.</p>
+      <div class="actions">
+        <a class="button primary" href="#install">Install</a>
+        <a class="button" href="/docs/guide/">Read the guide</a>
+        <a class="button ghost" href="{{.Site.RepoURL}}">{{template "github-icon"}} GitHub</a>
+      </div>
+    </div>
+    <div class="hero-terminal" aria-label="Example session">
+      <div class="terminal-bar"><span></span><span></span><span></span></div>
+      {{highlight "sh" `
+kastl start    # boot the VM, copy the repo
+kastl claude   # work in the VM
+kastl zed      # or open it in Zed
+kastl merge   # review, then fast-forward
+`}}
+    </div>
+  </div>
+</section>
+
+<section class="section steps" aria-labelledby="how">
+  <div class="wrap">
+    <h2 id="how" class="section-title">How it works</h2>
+    <ol class="cards three">
+      <li class="card">
+        <span class="step">1</span>
+        <h3>Start</h3>
+        <p><code>kastl start</code> builds the root disk from your project's Containerfile, boots the VM
+          and copies the checked out branch into it. Uncommitted changes stay on the host.</p>
+      </li>
+      <li class="card">
+        <span class="step">2</span>
+        <h3>Work</h3>
+        <p>Open a shell, connect Zed over SSH or run Claude Code in a tmux session that survives
+          disconnects. The VM has no credentials and reaches the internet only.</p>
+      </li>
+      <li class="card">
+        <span class="step">3</span>
+        <h3>Review &amp; merge</h3>
+        <p><code>kastl merge</code> shows the VM's commits in a review UI. Files that run on the host
+          are marked ⚠ and lock the merge until reviewed; then it fast-forwards.</p>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section class="section overview" aria-labelledby="overview">
+  <div class="wrap">
+    <h2 id="overview" class="section-title">All VMs at a glance</h2>
+    <p class="section-lead"><code>kastl ui</code> (or just <code>kastl</code>) shows every VM with its
+      status, resources, mounts and what waits to be pushed or reviewed. Single keys start a shell,
+      Claude Code or Zed, push, fetch and open the merge review.</p>
+    {{template "tui"}}
+    <p><a class="more" href="/docs/guide/#the-overview-ui">Badges and keys of the overview UI →</a></p>
+  </div>
+</section>
+
+<section class="section security" aria-labelledby="security">
+  <div class="wrap split">
+    <div>
+      <h2 id="security" class="section-title">Everything from the VM is untrusted</h2>
+      <p class="section-lead">Let coding agents and build scripts run freely: whatever happens in the
+        VM stays there until you have read it.</p>
+      <p><a class="more" href="/docs/guide/#network">Network rules and exceptions →</a></p>
+    </div>
+    <ul class="checklist">
+      <li><strong>No credentials, no push.</strong> The VM never pushes; its hooks and git config never run on the host.</li>
+      <li><strong>Untrusted config.</strong> <code>.kastl/config.yaml</code> comes back with <code>kastl fetch</code> too. It cannot run host commands, read host variables or reach host paths outside the project.</li>
+      <li><strong>Internet only.</strong> The VM never reaches the LAN, VPNs or the host. SSH and forwarded ports use vsock, not the network.</li>
+      <li><strong>Host-only settings.</strong> Resources, secrets, extra mounts and GPUs live in a local override no commit can change.</li>
+      <li><strong>Read-only mounts by default.</strong> A writable mount must not contain a git repository.</li>
+      <li><strong>Safe terminal output.</strong> Commit messages, paths and branch names from the VM are neutralized before they reach your terminal.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="section features" aria-labelledby="features">
+  <div class="wrap">
+    <h2 id="features" class="section-title">One binary, everything inside</h2>
+    <div class="cards three">
+      <div class="card">
+        <h3>Rootless</h3>
+        <p>VMs, images, networking and mounts run as your user. cloud-hypervisor, the guest kernel and
+          <code>e2fsck</code> are embedded in <code>kastl</code>.</p>
+      </div>
+      <div class="card">
+        <h3>Your Containerfile</h3>
+        <p>The root disk is built from a Containerfile with podman. <code>/home</code> lives on a
+          persistent data disk.</p>
+      </div>
+      <div class="card">
+        <h3>Editors and agents</h3>
+        <p><code>kastl zed</code> opens the project in Zed over SSH, <code>kastl claude</code> starts
+          Claude Code in the VM.</p>
+      </div>
+      <div class="card">
+        <h3>Overview UI</h3>
+        <p><code>kastl ui</code> shows all VMs, their status and new commits in one terminal UI.</p>
+      </div>
+      <div class="card">
+        <h3>Remote access</h3>
+        <p>Reach the VMs of another computer as <code>&lt;vm&gt;.&lt;host&gt;</code>; the SSH login on
+          that desktop stays the only gate.</p>
+      </div>
+      <div class="card">
+        <h3>GPU passthrough</h3>
+        <p>Pass NVIDIA GPUs to a VM with VFIO. The matching driver bundle is downloaded on the first
+          start.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section install" aria-labelledby="install">
+  <div class="wrap">
+    <h2 id="install" class="section-title">Install</h2>
+    <p class="section-lead">Linux on x86_64 with KVM. Download <code>kastl</code>, <code>SHA256SUMS</code>
+      and <code>SHA256SUMS.sig</code> from the <a href="{{.Site.RepoURL}}/releases/latest">latest release</a>,
+      then verify the release signature and the checksums:</p>
+    {{/* The key comes from release-signers, so a new release key reaches the website by itself. */ -}}
+    {{highlight "sh" (printf `
+echo '%s' > kastl-signers
+ssh-keygen -Y verify -f kastl-signers -I %s -n file -s SHA256SUMS.sig < SHA256SUMS
+sha256sum --check --ignore-missing SHA256SUMS
+sudo install -m 0755 kastl /usr/local/bin/kastl
+kastl setup                  # once: include the kastl hosts in ~/.ssh/config
+` .Site.Signer.Line .Site.Signer.Principal)}}
+    <p class="note">Release key fingerprint <code>{{.Site.Signer.Fingerprint}}</code>,
+      also in <a href="{{.Site.RepoURL}}/blob/{{.Site.RepoBranch}}/release-signers">release-signers</a>.
+      Install <code>kastl</code> root-owned: <code>sudo kastl gpu setup</code> runs only such a binary.</p>
+
+    <div class="split install-details">
+      <div>
+        <h3>Requirements</h3>
+        <ul>
+          <li><code>/dev/kvm</code> (user in group <code>kvm</code>), kernel 5.11 or newer</li>
+          <li><code>podman</code>, <code>mkfs.ext4</code>, <code>unshare</code>, <code>mount</code>, <code>find</code>, <code>ssh</code>, <code>git</code></li>
+          <li>with internet access: a recent <code>passt</code> and nftables support in the kernel</li>
+          <li>with mounts: <code>virtiofsd</code></li>
+        </ul>
+        <p><code>kastl build</code> and <code>kastl start</code> check these and report everything missing at once.</p>
+      </div>
+      <div>
+        <h3>Quick start</h3>
+        <p>In a Git repository with at least one commit:</p>
+        {{highlight "sh" `
+mkdir .kastl
+cat > .kastl/config.yaml <<'EOF'
+name: myproj
+EOF
+cat > .kastl/Containerfile <<'EOF'
+FROM docker.io/library/alpine:3.24
+RUN apk add --no-cache openssh-server git \
+    && adduser -D -s /bin/sh dev
+USER dev
+EOF
+kastl start
+`}}
+        <p>All options: <a href="/docs/config/">configuration reference</a>.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section commands" aria-labelledby="commands">
+  <div class="wrap">
+    <h2 id="commands" class="section-title">Commands</h2>
+    <p class="section-lead">Commands use the project of the current directory; <code>--vm &lt;id&gt;</code> selects any VM.</p>
+    <div class="cards">
+      <div class="card code-card">
+        <h3>Lifecycle and access</h3>
+        {{highlight "sh" `
+kastl start                  # build if needed, boot, copy the repository
+kastl stop | restart [--rebuild] | status
+kastl build                  # rebuild the root disk from the Containerfile
+kastl destroy [--recreate]   # delete the VM; VM commits are backed up first
+kastl shell [name]           # login shell in the VM repository
+kastl exec -- <cmd>          # run a command there
+kastl zed                    # open it in Zed over SSH
+kastl claude [-- args]       # Claude Code in a tmux session
+`}}
+      </div>
+      <div class="card code-card">
+        <h3>Repository</h3>
+        {{highlight "sh" `
+kastl push [--force] [branch...]  # host commits into the VM
+kastl fetch                  # VM commits into vm/<branch>
+kastl log | diff [branch]    # review what exists only in the VM
+kastl merge [branch]         # review UI, then fast-forward
+kastl backups [show|restore|prune]
+kastl ui                     # TUI of all VMs (also plain 'kastl')
+kastl list                   # all VMs
+kastl remote add <host>      # reach the VMs of another computer
+`}}
+      </div>
+    </div>
+    <p><a class="more" href="/docs/guide/">Everything in detail in the user guide →</a></p>
+  </div>
+</section>
+
+</main>
+{{template "footer" .}}{{end}}

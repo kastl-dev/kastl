@@ -1,0 +1,43 @@
+{{/* The overview UI (kastl ui) as HTML: text instead of a screenshot, so it stays sharp, scales to
+mobile and shows no personal paths. Keep it close to what the TUI really shows. */}}
+{{define "tui"}}<figure class="tui">
+  <div class="tui-screen">
+    <div class="tui-top"><span class="tui-k">k</span> <b>kastl</b> <span class="tui-dim">v1.0.0</span>&nbsp; 2 VM(s), 2 running</div>
+    <div class="tui-grid">
+      <section class="tui-panel tui-active tui-vms" aria-label="VMs">
+        <span class="tui-title">[1] VMs</span>
+        <ul>
+          <li class="tui-selected"><span class="tui-ok">●</span> <b>kastl</b><span class="tui-badges"><span title="local override active">⚙</span> <span class="tui-warn" title="uncommitted changes in the VM">✎</span></span></li>
+          <li><span class="tui-ok">●</span> kastl-website<span class="tui-badges"><span class="tui-warn" title="uncommitted changes in the VM">✎</span> <span class="tui-warn" title="uncommitted changes on the host"><b>✎h</b></span> <span class="tui-warn" title="branch not in the VM yet"><b>↑new</b></span></span></li>
+        </ul>
+      </section>
+      <section class="tui-panel tui-details" aria-label="Details">
+        <span class="tui-title">[2] kastl</span>
+        <dl>
+          <dt>Status</dt><dd><span class="tui-ok">running (pid 53214)</span> <span class="tui-dim">· up 9m</span></dd>
+          <dt>CPU</dt><dd>8 vCPU <span class="tui-dim">·</span> <span class="tui-bar"><span style="width:2%"></span></span> 0%</dd>
+          <dt>RAM</dt><dd>16.0 GiB <span class="tui-dim">·</span> <span class="tui-bar"><span style="width:14%"></span></span> 2.3 GiB used</dd>
+          <dt>Disk</dt><dd>9.4 GiB <span class="tui-dim">· image 801.2 MiB</span></dd>
+          <dt>Project</dt><dd>active</dd>
+          <dt>Workspace</dt><dd>/home/you/src/kastl</dd>
+          <dt>Git</dt><dd>master <span class="tui-warn"><b>· ✎ 7 uncommitted in VM</b></span></dd>
+          <dt>Upstream</dt><dd>origin/master <span class="tui-dim">· pushed</span></dd>
+          <dt>SSH</dt><dd>127.0.0.1:2726 <span class="tui-dim">·</span> kastl shell kastl</dd>
+          <dt>Mounts</dt><dd>bin <span class="tui-dim">→</span> ~/src/kastl/bin <span class="tui-rw">(rw)</span></dd>
+          <dt>Override</dt><dd><span class="tui-accent">cpus 8 · memory 16G</span><br>~/.config/kastl/vms/kastl.yaml</dd>
+        </dl>
+      </section>
+      <section class="tui-panel tui-output" aria-label="Output">
+        <span class="tui-title">[3] Output · kastl <span class="tui-dim">(l: switch)</span></span>
+      </section>
+    </div>
+    <div class="tui-keys">
+      <span><b>S</b> stop</span> <span><b>R</b> restart</span> <span><b>s</b> shell</span>
+      <span><b>C</b> claude</span> <span><b>z</b> zed</span> <span><b>p</b> push</span>
+      <span><b>f</b> fetch</span> <span><b>m</b> review &amp; merge</span> <span><b>c</b> config</span>
+      <span><b>l</b> logs</span> <span><b>x</b> prune</span> <span><b>?</b> help</span>
+    </div>
+  </div>
+  <figcaption>The overview UI with two VMs: one with uncommitted work in the VM, one with a new host branch to push.</figcaption>
+</figure>
+{{end}}

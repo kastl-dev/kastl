@@ -265,8 +265,10 @@ func pruneBackups(vmID string, opts pruneOptions) error {
 		return err
 	}
 	selected := selectPrune(backups, opts, time.Now())
+	kept := len(backups) - len(selected)
 	if len(selected) == 0 {
 		fmt.Println("Nothing to prune.")
+		printKept(kept)
 		return nil
 	}
 
@@ -280,6 +282,7 @@ func pruneBackups(vmID string, opts pruneOptions) error {
 		}
 		fmt.Printf("  %s  %s  (%s)\n", termsafe.Line(b.ID), termsafe.Line(truncate(b.Subject, 50)), note)
 	}
+	printKept(kept)
 	if opts.dryRun {
 		return nil
 	}
@@ -307,6 +310,17 @@ func pruneBackups(vmID string, opts pruneOptions) error {
 	}
 	fmt.Printf("Deleted %d backup(s).\n", len(selected))
 	return nil
+}
+
+// printKept explains why prune leaves backups alone: they hold commits that are on no
+// branch, so deleting them would lose work.
+func printKept(kept int) {
+	if kept == 0 {
+		return
+	}
+	fmt.Printf("Kept %d backup(s) with commits on no branch (see 'kastl backups'):\n", kept)
+	fmt.Println("  keep the commits:  kastl backups show <id>  or  kastl backups restore <id>, then prune")
+	fmt.Println("  drop them:         kastl backups prune --all  (or --older-than 30d)")
 }
 
 // parseAge parses a duration that also accepts days, e.g. 30d, 1d12h or 90m. Empty is 0.

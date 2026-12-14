@@ -16,7 +16,9 @@ vars:
   # an installed bundle or the one next to it in bin/. 'task release' sets it to
   # <RELEASE_BASE_URL>/<version>, the release that the bundle is uploaded to.
   GPU_RELEASE_URL: ""
-  RELEASE_DIR: "{{.ROOT_DIR}}/build/release"
+  # Release output under bin/: when developing in a kastl VM only bin/ is mounted from the host,
+  # which holds the signing key (task release:sign) and uploads the files. task clean empties it.
+  RELEASE_DIR: "{{.BIN_DIR}}/release"
   # Version of 'task release' and 'task release:sign': the nearest tag; on another commit or with
   # uncommitted changes the commit hash is appended (v1.0.0-1a2b3c4), so such a build never takes
   # the place of the tagged release.
@@ -62,7 +64,7 @@ tasks:
         -o "{{.BIN_DIR}}/kastl" ./cmd/kastl
 
   release:
-    desc: Prepare a release of kastl and its GPU bundle in build/release/<version> for upload by hand (version from the git tag)
+    desc: Prepare a release of kastl and its GPU bundle in bin/release/<version> for upload by hand (version from the git tag)
     vars:
       VERSION: "{{.RELEASE_VERSION}}"
     preconditions:
@@ -89,7 +91,7 @@ tasks:
         echo "Sign it on the machine with the release key before uploading: task release:sign"
 
   release:sign:
-    desc: Sign SHA256SUMS of build/release/<version> with the SSH release key (SIGNING_KEY=…, default git's user.signingkey)
+    desc: Sign SHA256SUMS of bin/release/<version> with the SSH release key (SIGNING_KEY=…, default git's user.signingkey)
     vars:
       VERSION: "{{.RELEASE_VERSION}}"
       DIR: "{{.RELEASE_DIR}}/{{.VERSION}}"

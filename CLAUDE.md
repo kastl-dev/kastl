@@ -20,7 +20,7 @@ task test:e2e       # tests/: boots real VMs (needs /dev/kvm, podman, passt, vir
 task clean          # remove all build outputs
 task third-party:vendor   # only when bumping cloud-hypervisor: fetch source, verify signature, commit
 task third-party:pin      # only when bumping kernel/e2fsprogs: verify signature + commit, print SHA256
-task release        # build/release/<version>: kastl + GPU bundle + SHA256SUMS for upload by hand;
+task release        # bin/release/<version>: kastl + GPU bundle + SHA256SUMS for upload by hand;
                     # version = git tag, plus commit hash if not on the tag or uncommitted changes
 task release:sign   # on the host with the release key: SHA256SUMS.sig (ssh-keygen -Y sign,
                     # namespace "file"), checked against release-signers; README pins that key

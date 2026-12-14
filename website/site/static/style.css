@@ -316,6 +316,7 @@ pre:hover .copy, .copy:focus-visible { opacity: 1; }
   --t-accent: #eb5e28; --t-ok: #a3d18a; --t-warn: #f08bb0; --t-rw: #e8c46a;
   background: var(--t-bg); color: var(--t-fg);
   font: 0.82rem/1.5 var(--mono);
+  font-variant-emoji: text; /* ⚙ and ✎ as terminal glyphs, not color emoji */
   border-radius: var(--radius); box-shadow: var(--shadow);
   border: 1px solid var(--border);
   padding: 0.9rem 1rem 0.75rem;

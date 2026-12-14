@@ -168,7 +168,9 @@ RUN apk add --no-cache openssh-server git \
     && adduser -D -s /bin/sh dev
 USER dev
 EOF
-kastl start
+kastl start                  # build the image, boot the VM, copy the repository
+kastl shell                  # work in the VM (or: kastl zed, kastl claude)
+kastl merge                  # review the VM's commits, then fast-forward
 `}}
         <p>All options: <a href="/docs/config/">configuration reference</a>.</p>
       </div>

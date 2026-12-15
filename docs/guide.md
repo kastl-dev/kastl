@@ -450,6 +450,11 @@ credentials:
 - or `command`: an argument list run without a shell, with empty stdin and 30 s at most; run again
   every hour, and right away when the service answers 401.
 
+A secret that could not be read (not logged in on this computer, password manager locked) is tried
+again after a minute, then after twice as long each time. Until then the VM keeps using the secret
+read last, if there is one; `kastl status` shows the failure. To take a secret away from a running
+VM, remove the credential from the override and restart the VM.
+
 `refresh: 10m` changes the interval. `kastl start` runs each command once in your terminal first,
 so a password manager can ask to be unlocked. `kastl status` shows each credential and whether its
 secret is ready (`Inject:`).

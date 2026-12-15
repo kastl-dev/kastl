@@ -30,6 +30,12 @@ const (
 	acceptRetry = 100 * time.Millisecond
 	// minAskedRefresh is how often the proxy can make the daemon fetch a credential again.
 	minAskedRefresh = time.Minute
+	// retryFailedFetch is the wait before a failed fetch of a credential is repeated, doubled
+	// after each further failure up to maxFailedFetchWait or the credential's refresh
+	// interval, whichever is shorter.
+	retryFailedFetch = time.Minute
+	// maxFailedFetchWait bounds the wait between failed fetches.
+	maxFailedFetchWait = time.Hour
 )
 
 // CredentialSource is where the daemon gets the secret of a credential (from the local
@@ -182,7 +188,7 @@ func (d *Daemon) hostPortAllowed(port int) error {
 	if d.spec.StateRoots.Data == "" {
 		return nil
 	}
-	others, err := d.spec.StateRoots.OtherVMPorts(d.spec.Name)
+	others, err := d.spec.StateRoots.OtherVMPorts(d.spec.Name, Running)
 	if err != nil {
 		return fmt.Errorf("port %d: find the ports of other VMs: %w", port, err)
 	}
@@ -220,8 +226,12 @@ func readHostPortHeader(conn net.Conn) (int, error) {
 }
 
 // credentialManager fetches the secrets of the credentials on the host (files, commands)
-// and hands them to the egress proxy: at the start, every refresh interval and when the
-// proxy asks (after a 401).
+// and hands them to the egress proxy: at the start, every refresh interval, sooner after a
+// failure, and when the proxy asks (after a 401, or for a secret it does not have).
+//
+// How often host commands run is the daemon's decision alone: the proxy parses guest
+// traffic. The state below therefore outlives the connections of the proxy; one that
+// reconnects gets the secrets fetched last, not new fetches.
 type credentialManager struct {
 	socket   string
 	sources  []CredentialSource
@@ -232,11 +242,22 @@ type credentialManager struct {
 	// minAskedRefresh is how often the proxy can make it fetch a credential again; a field so
 	// tests can shorten it.
 	minAskedRefresh time.Duration
+	// retryFailed is the wait before a failed fetch is repeated; a field so tests can
+	// shorten it.
+	retryFailed time.Duration
+
+	// Used by run's goroutine only.
+	due      map[string]time.Time            // when each credential is fetched next
+	fetched  map[string]time.Time            // when each credential was fetched last
+	results  map[string]egress.SecretMessage // what the last fetch of each credential gave
+	failures map[string]int                  // failed fetches in a row
 }
 
 func newCredentialManager(socket string, sources []CredentialSource, warnings *warningList, logger *slog.Logger) *credentialManager {
 	return &credentialManager{socket: socket, sources: sources, warnings: warnings, logger: logger, fetch: fetchSource,
-		minAskedRefresh: minAskedRefresh}
+		minAskedRefresh: minAskedRefresh, retryFailed: retryFailedFetch,
+		due: map[string]time.Time{}, fetched: map[string]time.Time{}, results: map[string]egress.SecretMessage{},
+		failures: map[string]int{}}
 }
 
 // fetchSource reads the secret of source.
@@ -300,24 +321,30 @@ func (m *credentialManager) serve(closing <-chan struct{}, client *egress.Contro
 		}
 	}()
 
-	due := map[string]time.Time{}
-	fetched := map[string]time.Time{} // when each credential was fetched last
+	// A proxy that connects again (restarted, or closing its connection on purpose) gets
+	// what the last fetches gave; nothing is fetched before it is due.
 	for _, source := range m.sources {
-		due[source.Name] = time.Time{} // At once.
+		result, known := m.results[source.Name]
+		if !known {
+			continue // Never fetched: due at once.
+		}
+		err := client.Send(result)
+		if err != nil {
+			m.logger.Warn("hand credential to the egress proxy", "err", err)
+			return
+		}
 	}
 	for {
 		next := time.Duration(-1)
 		for _, source := range m.sources {
-			if time.Until(due[source.Name]) <= 0 {
+			if time.Until(m.due[source.Name]) <= 0 {
 				err := m.update(closing, client, source)
 				if err != nil {
 					m.logger.Warn("hand credential to the egress proxy", "err", err)
 					return
 				}
-				fetched[source.Name] = time.Now()
-				due[source.Name] = time.Now().Add(source.Refresh)
 			}
-			wait := time.Until(due[source.Name])
+			wait := time.Until(m.due[source.Name])
 			if next < 0 || wait < next {
 				next = wait
 			}
@@ -335,21 +362,24 @@ func (m *credentialManager) serve(closing <-chan struct{}, client *egress.Contro
 			// The proxy asks after a 401 and limits itself, but it parses guest traffic: the
 			// daemon decides on its own how often host commands run (at most once per
 			// minAskedRefresh per credential, only for its credentials).
-			last, known := fetched[name]
+			last, known := m.fetched[name]
 			if !known {
 				continue
 			}
 			earliest := last.Add(m.minAskedRefresh)
-			if due[name].After(earliest) {
+			if m.due[name].After(earliest) {
 				m.logger.Info("egress proxy asks for a fresh credential", "name", name)
-				due[name] = earliest
+				m.due[name] = earliest
 			}
 		case <-timer.C:
 		}
 	}
 }
 
-// update fetches the secret of source and sends it (or the error) to the proxy.
+// update fetches the secret of source, sends it (or the error) to the proxy and sets when
+// it is fetched next: after the refresh interval, or sooner after a failure (the user logs
+// in on the host, unlocks the password manager), waiting twice as long after each further
+// one.
 func (m *credentialManager) update(closing <-chan struct{}, client *egress.ControlClient, source CredentialSource) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -363,12 +393,33 @@ func (m *credentialManager) update(closing <-chan struct{}, client *egress.Contr
 	secret, err := m.fetch(ctx, source)
 	msg := egress.SecretMessage{Name: source.Name, Secret: secret}
 	key := "credential:" + source.Name
+	wait := source.Refresh
 	if err != nil {
 		msg.Error = err.Error()
 		m.logger.Warn("credential", "name", source.Name, "err", err)
 		m.warnings.set(key, fmt.Sprintf("credential %s: %v", source.Name, err))
+		wait = min(wait, failedFetchWait(m.retryFailed, m.failures[source.Name]))
+		m.failures[source.Name]++
 	} else {
 		m.warnings.set(key, "")
+		delete(m.failures, source.Name)
 	}
+	now := time.Now()
+	m.fetched[source.Name] = now
+	m.due[source.Name] = now.Add(wait)
+	m.results[source.Name] = msg
 	return client.Send(msg)
+}
+
+// failedFetchWait returns how long to wait after a failed fetch that followed failures
+// failed ones: first, doubled each time (the caller caps it at the refresh interval).
+func failedFetchWait(first time.Duration, failures int) time.Duration {
+	wait := first
+	for range failures {
+		if wait > maxFailedFetchWait/2 {
+			return maxFailedFetchWait
+		}
+		wait *= 2
+	}
+	return wait
 }

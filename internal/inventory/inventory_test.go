@@ -770,6 +770,31 @@ func TestExecuteRechecksOrphanOverrides(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(overrideDir, "lonely.workspace"))
 }
 
+// A VM ID may end in the extension of the owner record: the files of "demo.workspace" are
+// not those of the VM "demo".
+func TestExecuteOrphanOverrideOfIDWithExtension(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	roots := state.Roots{Data: filepath.Join(t.TempDir(), "vms"), Runtime: filepath.Join(t.TempDir(), "run")}
+	overrideDir := filepath.Join(configHome, "kastl/vms")
+	require.NoError(t, os.MkdirAll(overrideDir, 0o700))
+	files := []string{"demo.yaml", "demo.workspace", "demo.workspace.yaml", "demo.workspace.workspace"}
+	for _, file := range files {
+		require.NoError(t, os.WriteFile(filepath.Join(overrideDir, file), []byte("vm:\n  cpus: 4\n"), 0o600))
+	}
+	require.NoError(t, config.ValidateName("demo.workspace"))
+
+	// Only the VM "demo.workspace" is gone: its override pair is planned.
+	plan := Plan{Overrides: []string{filepath.Join(overrideDir, "demo.workspace.yaml")}}
+	skipped, err := plan.Execute(context.Background(), roots, &fakeImages{}, t.TempDir())
+	require.NoError(t, err)
+	assert.Empty(t, skipped)
+	assert.NoFileExists(t, filepath.Join(overrideDir, "demo.workspace.yaml"))
+	assert.NoFileExists(t, filepath.Join(overrideDir, "demo.workspace.workspace"))
+	assert.FileExists(t, filepath.Join(overrideDir, "demo.yaml"), "the override of the VM demo stays")
+	assert.FileExists(t, filepath.Join(overrideDir, "demo.workspace"), "and the record of its project")
+}
+
 func TestEgressSettingsPending(t *testing.T) {
 	effective := func(override string) *config.Config {
 		cfg, err := config.Parse([]byte("name: demo\n"))

@@ -70,12 +70,20 @@ func (r Repo) ChangedFiles(ctx context.Context, head string) ([]string, error) {
 	return files, nil
 }
 
-// MergeFastForward fast-forwards the current branch from base to head, both commit hashes
-// resolved when the review started. Pinning them guarantees that exactly the reviewed
-// commits are merged, even if refs/remotes/vm/* or HEAD moved in the meantime (e.g. a
-// concurrent fetch). It fails if HEAD is no longer base or the histories diverged;
-// nothing is merged then.
-func (r Repo) MergeFastForward(ctx context.Context, base, head string) error {
+// MergeFastForward fast-forwards branch, the branch checked out when the review started,
+// from base to head, both commit hashes resolved then. Pinning them guarantees that
+// exactly the reviewed commits are merged into the branch the review named, even if
+// refs/remotes/vm/* or HEAD moved in the meantime (e.g. a concurrent fetch, or a switch to
+// another branch at the same commit). It fails if another branch is checked out, HEAD is
+// no longer base or the histories diverged; nothing is merged then.
+func (r Repo) MergeFastForward(ctx context.Context, branch, base, head string) error {
+	checkedOut, err := r.quiet().CurrentBranch(ctx)
+	if err != nil {
+		return fmt.Errorf("%s is no longer checked out (%w); review again", branch, err)
+	}
+	if checkedOut != branch {
+		return fmt.Errorf("%s was checked out instead of %s since the review started; review again", checkedOut, branch)
+	}
 	current, err := r.ResolveCommit(ctx, "HEAD")
 	if err != nil {
 		return err

@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -61,3 +62,32 @@ func TestSetupSubordinateIDsSkipsRoot(t *testing.T) {
 
 // ptr returns a pointer to s.
 func ptr(s string) *string { return &s }
+
+func TestContainerRestartSettle(t *testing.T) {
+	// A step is running when the shutdown comes: no further step starts, and settle waits
+	// for the running one.
+	firstStarted := make(chan struct{})
+	release := make(chan struct{})
+	var steps []string
+	restart := startContainerRestart(func(stopping func() bool) {
+		for _, step := range []string{"root", "dev"} {
+			if stopping() {
+				return
+			}
+			steps = append(steps, step)
+			if step == "root" {
+				close(firstStarted)
+				<-release
+			}
+		}
+	})
+	<-firstStarted
+	assert.False(t, restart.settle(20*time.Millisecond), "the running step has not ended")
+	close(release)
+	assert.True(t, restart.settle(5*time.Second))
+	assert.Equal(t, []string{"root"}, steps, "nothing is started after the shutdown began")
+
+	// Long done at the shutdown: settle returns at once.
+	done := startContainerRestart(func(func() bool) {})
+	assert.True(t, done.settle(5*time.Second))
+}

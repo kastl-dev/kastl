@@ -496,7 +496,11 @@ func mergeBranch(ctx context.Context, repo Repo, branch string) error {
 	if err != nil {
 		return err
 	}
-	return repo.MergeFastForward(ctx, base, head)
+	current, err := repo.CurrentBranch(ctx)
+	if err != nil {
+		return err
+	}
+	return repo.MergeFastForward(ctx, current, base, head)
 }
 
 // newSyncedRepo returns a host repository whose main branch was pushed to a local guest repository.
@@ -537,12 +541,23 @@ func TestMergeOnlyReviewedCommits(t *testing.T) {
 	commitFile(t, guestPath, "unreviewed.txt", "unreviewed")
 	require.NoError(t, repo.Fetch(ctx))
 
-	require.NoError(t, repo.MergeFastForward(ctx, base, reviewed))
+	// Another branch at the same commit was checked out while the review was open: the
+	// review named main, nothing is merged into the other one.
+	gitIn(t, repo.Dir, "switch", "-q", "-c", "other")
+	err = repo.MergeFastForward(ctx, "main", base, reviewed)
+	require.ErrorContains(t, err, "other was checked out instead of main")
+	assert.Equal(t, base, gitIn(t, repo.Dir, "rev-parse", "other"), "not merged")
+	gitIn(t, repo.Dir, "switch", "-q", "--detach")
+	err = repo.MergeFastForward(ctx, "main", base, reviewed)
+	require.ErrorContains(t, err, "main is no longer checked out")
+	gitIn(t, repo.Dir, "switch", "-q", "main")
+
+	require.NoError(t, repo.MergeFastForward(ctx, "main", base, reviewed))
 	assert.FileExists(t, filepath.Join(repo.Dir, "reviewed.txt"))
 	assert.NoFileExists(t, filepath.Join(repo.Dir, "unreviewed.txt"), "only the reviewed commit may be merged")
 
 	// HEAD moved since the review started: refuse.
-	err = repo.MergeFastForward(ctx, base, reviewed)
+	err = repo.MergeFastForward(ctx, "main", base, reviewed)
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "HEAD moved")
 }

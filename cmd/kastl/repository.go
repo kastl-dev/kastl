@@ -428,7 +428,11 @@ func (w *workspace) merge(ctx context.Context, branchArg string, yes, interactiv
 		return reviewAndMerge(ctx, repo, w.Dir, current, branch, base, head)
 	}
 
-	files, err := repo.ChangedFiles(ctx, head)
+	// The files and what makes them sensitive come from the same source as in the
+	// interactive review (⚠ there): host-evaluated paths, symlinks, submodules,
+	// executables and binaries.
+	source := review.Source{Dir: w.Dir, Base: base, Head: head, SensitivePaths: projectSensitivePaths(w.Dir)}
+	files, err := source.Files(ctx, "")
 	if err != nil {
 		return err
 	}
@@ -438,12 +442,13 @@ func (w *workspace) merge(ctx context.Context, branchArg string, yes, interactiv
 		fmt.Println("  " + termsafe.Line(line))
 	}
 
-	sensitive := gitsync.SensitivityFor(ctx, w.Dir, projectSensitivePaths(w.Dir)...).Files(files)
+	sensitive := sensitiveFileLines(files)
 	if len(sensitive) > 0 {
-		fmt.Println("\nWARNING: the VM changed files that are executed or evaluated on the host.")
+		fmt.Println("\nWARNING: the VM changed files that can take effect on the host (executed or evaluated")
+		fmt.Println("there, symlinks, submodules, executables, binaries).")
 		fmt.Println("Review them carefully before merging ('kastl diff' shows all changes):")
-		for _, f := range sensitive {
-			fmt.Println("  " + termsafe.Line(f))
+		for _, line := range sensitive {
+			fmt.Println("  " + line)
 		}
 	}
 
@@ -454,12 +459,29 @@ func (w *workspace) merge(ctx context.Context, branchArg string, yes, interactiv
 		}
 	}
 
-	err = repo.MergeFastForward(ctx, base, head)
+	err = repo.MergeFastForward(ctx, current, base, head)
 	if err != nil {
 		return err
 	}
 	fmt.Printf("Merged. Push from the host as usual, e.g. 'git push'.\n")
 	return nil
+}
+
+// sensitiveFileLines returns one line per sensitive file of a review, safe for the terminal:
+// its path (a rename with the old one) and the reasons.
+func sensitiveFileLines(files []review.File) []string {
+	var lines []string
+	for _, file := range files {
+		if !file.IsSensitive() {
+			continue
+		}
+		name := termsafe.Line(file.Path)
+		if file.OldPath != "" {
+			name = termsafe.Line(file.OldPath) + " → " + name
+		}
+		lines = append(lines, name+" ("+strings.Join(file.Sensitive, ", ")+")")
+	}
+	return lines
 }
 
 // fetchIfRunning fetches the VM commits into vm/* if the VM runs. Otherwise the last
@@ -635,7 +657,7 @@ func reviewAndMerge(ctx context.Context, repo gitsync.Repo, dir, current, branch
 		return nil
 	}
 
-	err = repo.MergeFastForward(ctx, base, head)
+	err = repo.MergeFastForward(ctx, current, base, head)
 	if err != nil {
 		return err
 	}
@@ -651,7 +673,9 @@ func reviewAndMerge(ctx context.Context, repo gitsync.Repo, dir, current, branch
 // The VM may commit or change files while the confirmation prompt is open. With the VM
 // lock held, the VM state is therefore fetched and inspected again before anything is
 // deleted; if it differs from what was shown, nothing is changed and the command has to
-// run again. What the VM changes between this last check and the deletion (one SSH round
+// run again. Compared are the commits, the list of uncommitted files and a fingerprint of
+// their content (worktreeFingerprintScript), so a file edited again after it was listed is
+// noticed too. What the VM changes between this last check and the deletion (one SSH round
 // trip) is not covered.
 func (w *workspace) recreateGuestRepo(ctx context.Context, host sshcfg.Host, yes bool) (err error) {
 	repo := w.hostRepo(host)
@@ -691,7 +715,7 @@ func (w *workspace) recreateGuestRepo(ctx context.Context, host sshcfg.Host, yes
 	if shown == nil {
 		printGuestRepoLoss(rel, snapshot)
 	} else if !shown.equal(snapshot) {
-		return errors.New("the commits or uncommitted files in the VM changed after they were shown (nothing was discarded; " +
+		return errors.New("the commits or uncommitted changes in the VM changed after they were shown (nothing was discarded; " +
 			"new commits, if any, were fetched into vm/*): run 'kastl push --force' again to see what would be discarded")
 	}
 
@@ -728,11 +752,14 @@ type guestRepoSnapshot struct {
 	lost []string
 	// branches are the VM branches with commits missing on the host (to be backed up).
 	branches []string
+	// content is a fingerprint of the files and the index of the VM repository
+	// (worktreeFingerprintScript): a file changed again after it was listed changes it.
+	content string
 }
 
 // equal reports whether both snapshots discard the same.
 func (s guestRepoSnapshot) equal(other guestRepoSnapshot) bool {
-	return slices.Equal(s.lost, other.lost) && slices.Equal(s.branches, other.branches)
+	return slices.Equal(s.lost, other.lost) && slices.Equal(s.branches, other.branches) && s.content == other.content
 }
 
 // printGuestRepoLoss shows what recreating the VM repository rel discards.
@@ -788,7 +815,33 @@ func (w *workspace) inspectGuestRepo(ctx context.Context, repo gitsync.Repo, gue
 		return guestRepoSnapshot{}, fmt.Errorf("VM branches changed during the fetch (%s; nothing changed in the VM): run the command again",
 			displayRefs(unfetched))
 	}
-	return guestRepoSnapshot{lost: lost, branches: branches}, nil
+
+	content, err := guest.Run(ctx, worktreeFingerprintScript(rel))
+	if err != nil {
+		return guestRepoSnapshot{}, fmt.Errorf("check VM working tree: %w", err)
+	}
+	return guestRepoSnapshot{lost: lost, branches: branches, content: strings.TrimSpace(content)}, nil
+}
+
+// worktreeFingerprintScript returns a shell script that prints a fingerprint of the content
+// of the working tree and of the index of the repository rel (relative to the guest home),
+// nothing without a repository: the tree git would write for all files as they are (tracked,
+// changed and untracked ones, not ignored ones; `git add -A` into a copy of the index, so
+// only changed files are read and the index stays as it is) and the tree of the index (what
+// is staged; "unmerged" during a merge). Trees that cannot be determined are "unknown" and
+// compare equal: the list of uncommitted files is compared as well.
+func worktreeFingerprintScript(rel string) string {
+	dir := config.ShellQuote(rel)
+	return "if [ -d " + dir + "/.git ]; then\n" +
+		"cd " + dir + " || exit 1\n" +
+		"tmp=$(mktemp -d) || exit 1\n" +
+		"trap 'rm -rf \"$tmp\"' EXIT\n" +
+		"index=$(git rev-parse --git-path index) && { [ ! -f \"$index\" ] || cp \"$index\" \"$tmp/index\"; } &&\n" +
+		"worktree=$(GIT_INDEX_FILE=\"$tmp/index\" git add -A >/dev/null 2>&1 && GIT_INDEX_FILE=\"$tmp/index\" git write-tree 2>/dev/null) ||\n" +
+		"worktree=unknown\n" +
+		"staged=$(git write-tree 2>/dev/null) || staged=unmerged\n" +
+		"echo \"$worktree $staged\"\n" +
+		"fi\n"
 }
 
 // parseGuestHeads parses the "<hash> <branch>" lines of git for-each-ref in the guest into

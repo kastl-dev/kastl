@@ -249,13 +249,18 @@ func (r Repo) CurrentBranch(ctx context.Context) (string, error) {
 	return branch, nil
 }
 
+// InWorkTree reports whether the project folder is in a Git work tree.
+func (r Repo) InWorkTree(ctx context.Context) bool {
+	inside, err := r.quiet().git(ctx, "rev-parse", "--is-inside-work-tree")
+	return err == nil && inside == "true"
+}
+
 // CopyableBranch returns the checked out branch of the host repository if it can be copied
 // into the VM: the project folder must be in a Git work tree, HEAD must name a branch and
 // that branch must have a commit. The errors say how to get there, so 'kastl start' can
 // check this before the VM boots.
 func (r Repo) CopyableBranch(ctx context.Context) (string, error) {
-	inside, err := r.quiet().git(ctx, "rev-parse", "--is-inside-work-tree")
-	if err != nil || inside != "true" {
+	if !r.InWorkTree(ctx) {
 		return "", fmt.Errorf("%s is not in a git repository; kastl copies the repository into the VM: "+
 			"run 'git init' and commit the project first (e.g. 'git add -A && git commit -m Initial')", r.Dir)
 	}

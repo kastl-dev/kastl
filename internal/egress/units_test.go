@@ -18,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
 	"time"
@@ -404,6 +405,11 @@ func TestParseTestHosts(t *testing.T) {
 	}
 }
 
+// printBytes returns a command that prints count bytes without a newline.
+func printBytes(count int) []string {
+	return []string{"sh", "-c", fmt.Sprintf("head -c %d /dev/zero | tr '\\0' x", count)}
+}
+
 func TestFetchSecret(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -426,6 +432,9 @@ func TestFetchSecret(t *testing.T) {
 		{"command", config.Credential{Name: "a", Command: []string{"echo", "from-command"}}, "from-command", ""},
 		{"command fails", config.Credential{Name: "a", Command: []string{"sh", "-c", "echo locked >&2; exit 3"}}, "", "locked"},
 		{"command missing", config.Credential{Name: "a", Command: []string{"/nonexistent/kastl-test"}}, "", "command /nonexistent/kastl-test"},
+		{"command at the limit", config.Credential{Name: "a", Command: printBytes(maxSecret)}, strings.Repeat("x", maxSecret), ""},
+		{"command large", config.Credential{Name: "a", Command: printBytes(maxSecret + 1)}, "", "printed more than"},
+		{"command very large", config.Credential{Name: "a", Command: printBytes(50 << 20)}, "", "printed more than"},
 		{"command no stdin", config.Credential{Name: "a", Command: []string{"sh", "-c", "read x || echo eof"}}, "eof", ""},
 		{"none", config.Credential{Name: "a"}, "", "neither file nor command"},
 	}
@@ -440,6 +449,30 @@ func TestFetchSecret(t *testing.T) {
 			assert.Equal(t, tt.want, secret)
 		})
 	}
+
+	t.Run("error output is bounded", func(t *testing.T) {
+		_, err := FetchSecret(ctx, config.Credential{Name: "a",
+			Command: []string{"sh", "-c", "head -c 1000000 /dev/zero | tr '\\0' e >&2; echo out; exit 3"}})
+		require.ErrorContains(t, err, "exit status 3")
+		assert.Contains(t, err.Error(), strings.Repeat("e", maxCommandError))
+		assert.Less(t, len(err.Error()), maxCommandError+200, "only the start of the error output is kept")
+	})
+
+	t.Run("limited buffer", func(t *testing.T) {
+		buffer := &limitedBuffer{limit: 4}
+		// io.Copy, as os/exec uses it, must not find a way around Write (io.ReaderFrom).
+		written, err := io.Copy(buffer, strings.NewReader("abcdefgh"))
+		require.NoError(t, err)
+		assert.EqualValues(t, 8, written, "all reported as written, so the command is not blocked")
+		assert.Equal(t, "abcd", buffer.String())
+		assert.True(t, buffer.overflow)
+
+		exact := &limitedBuffer{limit: 4}
+		_, err = io.Copy(exact, strings.NewReader("abcd"))
+		require.NoError(t, err)
+		assert.Equal(t, []byte("abcd"), exact.Bytes())
+		assert.False(t, exact.overflow)
+	})
 
 	t.Run("timeout", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
@@ -561,6 +594,63 @@ func TestClaudeForwardEncoding(t *testing.T) {
 			assert.Equal(t, answer, string(body), "decoded, so the tokens can be stored and masked")
 			assert.Empty(t, header.Get("Content-Encoding"))
 			assert.Empty(t, header.Get("Content-Length"))
+		})
+	}
+}
+
+// A token answer the proxy cannot decode may hold tokens it could not keep on the host: it
+// never reaches the guest, cut off or whole.
+func TestClaudeTokenAnswerFailsClosed(t *testing.T) {
+	pki := newTestPKI(t)
+	var mu sync.Mutex
+	answer := ""
+	upstream := pki.startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		_, _ = io.WriteString(w, answer)
+	}), "platform.claude.test")
+	proxy := startProxy(t, Spec{
+		Credentials: []Credential{{
+			Name: "claude", Service: "claude", Hosts: []string{"platform.claude.test"},
+			Placeholder: ClaudeAccessPlaceholder, Login: true,
+		}},
+		TestHosts:  map[string][]netip.AddrPort{"platform.claude.test": {upstream}},
+		TestRootCA: pki.rootPath,
+	})
+	store := TokenStore{Dir: proxy.spec.TokenDir}
+	stored := ClaudeTokens{
+		AccessToken: "sk-ant-oat01-REAL1", RefreshToken: "sk-ant-ort01-REAL1",
+		ExpiresAt: time.Now().UnixMilli(), ClientID: "claude-code",
+	}
+	client := proxy.guestClient(t, forgedDst+":443", proxy.guestRoots(t, pki))
+
+	tokens := `"access_token":"sk-ant-oat01-REAL2","refresh_token":"sk-ant-ort01-REAL2"`
+	tests := map[string]string{
+		"not JSON":              `tokens: sk-ant-oat01-REAL2 sk-ant-ort01-REAL2`,
+		"cut off":               `{` + tokens,
+		"trailing data":         `{` + tokens + `} {}`,
+		"no object":             `["sk-ant-oat01-REAL2"]`,
+		"token of another type": `{"access_token":["sk-ant-oat01-REAL2"]}`,
+		"too large":             `{` + tokens + `,"padding":"` + strings.Repeat("x", maxTokenBody) + `"}`,
+	}
+	for name, body := range tests {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, store.Save("claude", stored))
+			mu.Lock()
+			answer = body
+			mu.Unlock()
+			resp, err := client.Post("https://platform.claude.test/v1/oauth/token", "application/json",
+				strings.NewReader(`{"grant_type":"refresh_token","refresh_token":"`+ClaudeRefreshPlaceholder+`"}`))
+			require.NoError(t, err)
+			defer func() { _ = resp.Body.Close() }()
+			got, err := io.ReadAll(resp.Body)
+			require.NoError(t, err)
+			assert.Equal(t, http.StatusBadGateway, resp.StatusCode)
+			assert.NotContains(t, string(got), "REAL")
+			after, err := store.Load("claude")
+			require.NoError(t, err)
+			require.NotNil(t, after)
+			assert.Equal(t, stored, *after, "the stored login is unchanged")
 		})
 	}
 }

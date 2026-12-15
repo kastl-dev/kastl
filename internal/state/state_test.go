@@ -636,9 +636,15 @@ func TestOtherVMPorts(t *testing.T) {
 		map[string]any{"forwards": []map[string]int{{"hostPort": 2201, "guestPort": 22}, {"hostPort": 8080, "guestPort": 8080}}}))
 	require.NoError(t, WriteJSON(roots.Paths("self").DaemonSpec(),
 		map[string]any{"forwards": []map[string]int{{"hostPort": 9999, "guestPort": 9999}}}))
-	require.NoError(t, os.WriteFile(roots.Paths("stopped").DaemonSpec(), []byte("{"), 0o600)) // unreadable: skipped
+	// A stopped VM: its spec stays, but the forwards of its repository config are free.
+	require.NoError(t, WriteJSON(roots.Paths("stopped").DaemonSpec(),
+		map[string]any{"forwards": []map[string]int{{"hostPort": 7070, "guestPort": 7070}}}))
+	require.NoError(t, roots.Paths("broken").Ensure())
+	require.NoError(t, os.WriteFile(roots.Paths("broken").DaemonSpec(), []byte("{"), 0o600)) // unreadable: skipped
+	running := func(paths Paths) bool { return filepath.Base(paths.Data) != "stopped" }
 
-	ports, err := roots.OtherVMPorts("self")
+	ports, err := roots.OtherVMPorts("self", running)
 	require.NoError(t, err)
-	assert.Equal(t, map[int]bool{2201: true, 3000: true, 8080: true}, ports, "not the own ports 2200, 9999")
+	assert.Equal(t, map[int]bool{2201: true, 3000: true, 8080: true}, ports,
+		"not the own ports 2200 and 9999, nor 7070 of the stopped VM's spec")
 }

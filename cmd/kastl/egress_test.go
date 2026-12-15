@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/netip"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kastl-dev/kastl/internal/config"
+	"github.com/kastl-dev/kastl/internal/daemon"
 	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/seed"
 	"github.com/kastl-dev/kastl/internal/state"
@@ -214,4 +216,27 @@ func TestNeededAgentLevel(t *testing.T) {
 			assert.Equal(t, tt.want, neededAgentLevel(egressConfig(t, tt.repo, tt.override)))
 		})
 	}
+}
+
+func TestRequireHostPortsOutside(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	w := egressWorkspace(t, egressConfig(t, "network:\n  forwardPorts: [3000]\n", "network:\n  hostPorts: [8080, 11434]\n"))
+	w.ID = "self"
+	other := w.Roots.Paths("other")
+	require.NoError(t, other.Ensure())
+
+	require.NoError(t, w.requireHostPortsOutside(w.Cfg.Network.ForwardPorts))
+	err := w.requireHostPortsOutside([]int{2222, 11434})
+	assert.ErrorContains(t, err, "network.hostPorts 11434: kastl forwards this port into the VM itself")
+
+	// The forwards of a stopped VM's last start are free; its SSH port stays reserved.
+	require.NoError(t, state.WriteJSON(other.DaemonSpec(), daemon.Spec{Forwards: []daemon.Forward{{HostPort: 8080, GuestPort: 80}}}))
+	require.NoError(t, w.requireHostPortsOutside(nil))
+	require.NoError(t, os.WriteFile(other.SSHPortFile(), []byte("11434\n"), 0o600))
+	err = w.requireHostPortsOutside(nil)
+	assert.ErrorContains(t, err, "network.hostPorts 11434: an SSH or forwarded port of another kastl VM")
+
+	none := egressWorkspace(t, egressConfig(t, "", ""))
+	none.Roots.Data = filepath.Join(t.TempDir(), "missing", "file")
+	assert.NoError(t, none.requireHostPortsOutside([]int{2222}), "nothing to check without host ports")
 }

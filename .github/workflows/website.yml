@@ -11,6 +11,10 @@ on:
     paths:
       - website/**
       - docs/**
+      # Linked from the docs: the build fails on links to missing files.
+      - examples/**
+      - README.md
+      - CLAUDE.md
       - .kastl/config.sample.yaml
       - .kastl/override.sample.yaml
       - release-signers
@@ -19,6 +23,10 @@ on:
     paths:
       - website/**
       - docs/**
+      # Linked from the docs: the build fails on links to missing files.
+      - examples/**
+      - README.md
+      - CLAUDE.md
       - .kastl/config.sample.yaml
       - .kastl/override.sample.yaml
       - release-signers

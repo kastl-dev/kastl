@@ -103,6 +103,11 @@ func (m *mitmServer) handle(w http.ResponseWriter, req *http.Request, reverse *h
 			// The error stays on the host (kastl status): it may name host paths or carry
 			// the output of the credential command.
 			m.proxy.guestLog.Logf("credential %s: %v", state.Name, err)
+			if !state.Login {
+				// Needed now: the daemon may fetch it before its next retry is due (it limits
+				// how often on its own).
+				m.proxy.requestRefresh(state.Name)
+			}
 			http.Error(w, fmt.Sprintf("kastl egress proxy: credential %s is not available.\n"+
 				"See kastl status on the host.\n", state.Name), http.StatusServiceUnavailable)
 			return
@@ -113,9 +118,13 @@ func (m *mitmServer) handle(w http.ResponseWriter, req *http.Request, reverse *h
 		requestMasks = append(requestMasks, encoded...)
 		injected = true
 		m.proxy.status.used(state.Name)
-		if state.registry != nil && state.registry.isRealm(sni, req.URL.EscapedPath(), req.URL.Query()) {
-			// The secret buys a registry token here: its answer is swapped.
-			req = req.WithContext(context.WithValue(req.Context(), realmKey{}, state.registry))
+		if state.registry != nil {
+			match := state.registry.isRealm(sni, req.URL.Path, req.URL.Query())
+			if match != realmNone {
+				// The secret buys a registry token here: its answer is swapped.
+				req = req.WithContext(context.WithValue(req.Context(), realmKey{},
+					realmAnswer{registry: state.registry, match: match}))
+			}
 		}
 	}
 	for _, state := range m.proxy.credentials[sni] {
@@ -191,9 +200,15 @@ func (m *mitmServer) modifyResponse(resp *http.Response) error {
 	}
 	masks := m.responseMasks(resp.Request)
 	maskHeaders(resp.Header, masks)
-	realm, _ := resp.Request.Context().Value(realmKey{}).(*registryTokens)
-	if (len(masks) == 0 && realm == nil) || resp.StatusCode == http.StatusSwitchingProtocols {
+	realm, isRealm := resp.Request.Context().Value(realmKey{}).(realmAnswer)
+	if (len(masks) == 0 && !isRealm) || resp.StatusCode == http.StatusSwitchingProtocols {
 		// Nothing to hide; upgrades carrying a secret were refused in handle.
+		return nil
+	}
+	if resp.Request.Method == http.MethodHead || resp.StatusCode == http.StatusNoContent ||
+		resp.StatusCode == http.StatusNotModified {
+		// No body to mask: Content-Length stays, it is what a HEAD request asks for (registry
+		// clients check blobs with it).
 		return nil
 	}
 	switch encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))); encoding {
@@ -212,8 +227,10 @@ func (m *mitmServer) modifyResponse(resp *http.Response) error {
 	default:
 		return fmt.Errorf("answer in content encoding %q cannot be checked for secrets", encoding)
 	}
-	if realm != nil && resp.StatusCode == http.StatusOK {
-		err := swapRealmAnswer(resp, realm, time.Now())
+	// A request only shaped like a token request (realmLikely) may be something else, e.g.
+	// git's info/refs: its answer is swapped only if it is JSON.
+	if isRealm && resp.StatusCode == http.StatusOK && (realm.match == realmKnown || isJSON(resp.Header)) {
+		err := swapRealmAnswer(resp, realm.registry, time.Now())
 		if err != nil {
 			return err
 		}
@@ -334,5 +351,5 @@ func (l *chanListener) Addr() net.Addr {
 type requestMasksKey struct{}
 
 // realmKey is the context key of the registry whose token endpoint a request asks
-// (*registryTokens): its answer is swapped.
+// (realmAnswer): its answer is swapped.
 type realmKey struct{}

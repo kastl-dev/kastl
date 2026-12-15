@@ -139,8 +139,21 @@ func TestHostPortOfAnotherVM(t *testing.T) {
 	d := &Daemon{spec: Spec{Name: "self", HostPorts: []int{2201, 8080, 11434}, StateRoots: roots}}
 
 	assert.ErrorContains(t, d.hostPortAllowed(2201), "another kastl VM", "its SSH port")
+	assert.NoError(t, d.hostPortAllowed(8080), "the spec of a stopped VM stays: its forwards are free")
+	assert.NoError(t, d.hostPortAllowed(11434))
+
+	pid, exited := startFakeDaemon(t, other.DaemonSpec())
+	require.NoError(t, os.WriteFile(other.PIDFile(), []byte(strconv.Itoa(pid)+"\n"), 0o600))
+	assert.True(t, Running(other))
+	assert.ErrorContains(t, d.hostPortAllowed(2201), "another kastl VM", "its SSH port")
 	assert.ErrorContains(t, d.hostPortAllowed(8080), "another kastl VM", "a forward of the running VM")
 	assert.NoError(t, d.hostPortAllowed(11434))
+	stopped, err := Stop(other.PIDFile(), 5*time.Second)
+	require.NoError(t, err)
+	require.True(t, stopped)
+	<-exited
+	assert.False(t, Running(other))
+	assert.NoError(t, d.hostPortAllowed(8080), "free again once the VM stopped")
 
 	broken := &Daemon{spec: Spec{Name: "self", HostPorts: []int{11434},
 		StateRoots: state.Roots{Data: filepath.Join(t.TempDir(), "file")}}}
@@ -245,4 +258,97 @@ func TestCredentialManager(t *testing.T) {
 		t.Fatal("manager did not end")
 	}
 	_ = conn.Close()
+}
+
+// The proxy parses guest traffic: closing its control connection must not make the daemon
+// run host commands again. A failed fetch is repeated sooner than the refresh interval.
+func TestCredentialManagerReconnectAndRetry(t *testing.T) {
+	dir, err := os.MkdirTemp("", "cred") // Short: Unix socket paths are limited.
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	socket := filepath.Join(dir, "control")
+	ln, err := net.Listen("unix", socket)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var mu sync.Mutex
+	fetches := map[string]int{}
+	manager := newCredentialManager(socket, []CredentialSource{
+		{Name: "good", Refresh: time.Hour},
+		{Name: "late", Refresh: time.Hour},
+	}, &warningList{}, slog.New(slog.DiscardHandler))
+	manager.retryFailed = 2 * time.Second // Longer than the reconnect below takes (controlRetry).
+	manager.fetch = func(_ context.Context, source CredentialSource) (string, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		fetches[source.Name]++
+		if source.Name == "late" && fetches[source.Name] == 1 {
+			return "", errors.New("gh: not logged in")
+		}
+		return source.Name + "-" + strconv.Itoa(fetches[source.Name]), nil
+	}
+	closing := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		_ = manager.run(closing)
+		close(done)
+	}()
+	t.Cleanup(func() {
+		close(closing)
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Error("manager did not end")
+		}
+	})
+
+	// accept takes the next connection of the manager and returns its first two messages.
+	accept := func() (net.Conn, *bufio.Scanner, map[string]egress.SecretMessage) {
+		t.Helper()
+		conn, err := ln.Accept()
+		require.NoError(t, err)
+		t.Cleanup(func() { _ = conn.Close() })
+		scanner := bufio.NewScanner(conn)
+		got := map[string]egress.SecretMessage{}
+		for range 2 {
+			require.True(t, scanner.Scan())
+			var msg egress.SecretMessage
+			require.NoError(t, json.Unmarshal(scanner.Bytes(), &msg))
+			got[msg.Name] = msg
+		}
+		return conn, scanner, got
+	}
+
+	started := time.Now()
+	conn, _, got := accept()
+	assert.Equal(t, "good-1", got["good"].Secret)
+	assert.Equal(t, "gh: not logged in", got["late"].Error)
+
+	// The proxy drops its connection: the manager sends what it has, without fetching.
+	require.NoError(t, conn.Close())
+	_, scanner, got := accept()
+	assert.Equal(t, "good-1", got["good"].Secret)
+	assert.Equal(t, "gh: not logged in", got["late"].Error)
+	mu.Lock()
+	assert.Equal(t, map[string]int{"good": 1, "late": 1}, fetches, "reconnects fetch nothing")
+	mu.Unlock()
+	require.Less(t, time.Since(started), manager.retryFailed, "the test was too slow to tell")
+
+	// The failed credential is fetched again after retryFailed, long before its refresh.
+	require.True(t, scanner.Scan())
+	var msg egress.SecretMessage
+	require.NoError(t, json.Unmarshal(scanner.Bytes(), &msg))
+	assert.Equal(t, egress.SecretMessage{Name: "late", Secret: "late-2"}, msg)
+	assert.GreaterOrEqual(t, time.Since(started), manager.retryFailed)
+	mu.Lock()
+	assert.Equal(t, map[string]int{"good": 1, "late": 2}, fetches)
+	mu.Unlock()
+}
+
+func TestFailedFetchWait(t *testing.T) {
+	assert.Equal(t, time.Minute, failedFetchWait(time.Minute, 0))
+	assert.Equal(t, 2*time.Minute, failedFetchWait(time.Minute, 1))
+	assert.Equal(t, 32*time.Minute, failedFetchWait(time.Minute, 5))
+	assert.Equal(t, maxFailedFetchWait, failedFetchWait(time.Minute, 6))
+	assert.Equal(t, maxFailedFetchWait, failedFetchWait(time.Minute, 1000), "no overflow")
 }

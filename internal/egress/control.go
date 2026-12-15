@@ -79,6 +79,11 @@ func (p *Proxy) handleControl(conn net.Conn) {
 			logf("control message: %v", err)
 		}
 	}
+	// Nil when the daemon closed the connection; else a read error or a line that is too long.
+	err := scanner.Err()
+	if err != nil {
+		logf("control connection: %v", err)
+	}
 }
 
 // ControlClient is the daemon's connection to the proxy's control socket.

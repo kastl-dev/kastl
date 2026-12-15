@@ -59,9 +59,21 @@ func TestVMOnlyCommits(t *testing.T) {
 	repo, fetched, err := ws.fetchFromVM(context.Background())
 	require.NoError(t, err, "a stopped VM has nothing to fetch")
 	assert.False(t, fetched)
-	branches, commits := vmOnlyBranches(context.Background(), repo)
+	branches, commits, err := vmOnlyBranches(context.Background(), repo)
+	require.NoError(t, err)
 	assert.Equal(t, []string{"feature", "main"}, branches, "only branches with commits missing on the host")
 	assert.Equal(t, 3, commits)
+
+	// Not knowing must never read as "nothing to save": no repository is an error ...
+	_, _, err = vmOnlyBranches(context.Background(), gitsync.Repo{Dir: t.TempDir()})
+	require.Error(t, err)
+	assert.False(t, gitsync.Repo{Dir: t.TempDir()}.InWorkTree(context.Background()))
+	assert.True(t, repo.InWorkTree(context.Background()))
+	// ... as is a cancelled check (the timeout of a destroy phase).
+	cancelled, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, _, err = vmOnlyBranches(cancelled, repo)
+	require.Error(t, err)
 
 	// What destroy does with them before the vm remote (and the vm/* refs) is removed.
 	ref, err := repo.Backup(context.Background(), "main", "stamp")

@@ -69,7 +69,9 @@ const (
 
 	// GuestProxyAddress is the address of the guest in proxy mode (on its kastl0 interface,
 	// GuestProxyPrefix); the agent answers DNS there. A documentation range (TEST-NET-1): the
-	// proxy resolves names to real addresses, none of which can be the guest's own.
+	// proxy resolves names to real addresses, none of which can be the guest's own, except in
+	// a nested kastl whose host has it (with a host list the proxy's DNS answers with a
+	// stand-in then).
 	GuestProxyAddress = "192.0.2.15"
 	// GuestProxyPrefix and GuestProxyGateway are the network of kastl0 and its default route.
 	GuestProxyPrefix  = "192.0.2.15/24"

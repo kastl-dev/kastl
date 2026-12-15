@@ -151,14 +151,19 @@ func removeOverrides(roots state.Roots, paths []string, keep map[string]bool, sk
 		if keep[path] {
 			continue
 		}
-		name := strings.TrimSuffix(strings.TrimSuffix(filepath.Base(path), config.OverrideExt), config.OverrideOwnerExt)
+		// Exactly one extension goes: a VM ID may itself end in one ("demo.workspace", whose
+		// override demo.workspace.yaml must not be taken for a file of the VM "demo").
+		base, isOverride := strings.CutSuffix(path, config.OverrideExt)
+		if !isOverride {
+			base = strings.TrimSuffix(path, config.OverrideOwnerExt)
+		}
+		name := filepath.Base(base)
 		vmPaths := roots.Paths(name)
 		if dirExists(vmPaths.Data) || dirExists(vmPaths.Runtime) {
 			skipped = append(skipped, Skipped{Name: name, Reason: "its local override belongs to a VM of that ID again"})
 			continue
 		}
 		// The override and the record of its project (config.OverrideOwnerPath).
-		base := strings.TrimSuffix(strings.TrimSuffix(path, config.OverrideExt), config.OverrideOwnerExt)
 		for _, file := range []string{base + config.OverrideExt, base + config.OverrideOwnerExt} {
 			err := os.Remove(file)
 			if err != nil && !errors.Is(err, os.ErrNotExist) {

@@ -116,20 +116,32 @@ func runSecretCommand(ctx context.Context, argv []string, stdin *os.File) ([]byt
 	return stdout.Bytes(), nil
 }
 
-// limitedBuffer keeps at most limit bytes and notes whether more came.
+// limitedBuffer keeps at most limit bytes and notes whether more came. The buffer is a
+// field, not embedded: its ReadFrom would be promoted, io.Copy (os/exec) prefers that to
+// Write, and the limit would not apply.
 type limitedBuffer struct {
-	bytes.Buffer
+	buffer   bytes.Buffer
 	limit    int
 	overflow bool
 }
 
 // Write keeps p up to the limit and drops the rest, reporting all of it as written.
 func (b *limitedBuffer) Write(p []byte) (int, error) {
-	room := b.limit - b.Len()
+	room := b.limit - b.buffer.Len()
 	if len(p) > room {
 		b.overflow = true
-		_, _ = b.Buffer.Write(p[:max(room, 0)]) // bytes.Buffer never fails.
+		_, _ = b.buffer.Write(p[:max(room, 0)]) // bytes.Buffer never fails.
 		return len(p), nil
 	}
-	return b.Buffer.Write(p)
+	return b.buffer.Write(p)
+}
+
+// Bytes returns what was kept.
+func (b *limitedBuffer) Bytes() []byte {
+	return b.buffer.Bytes()
+}
+
+// String returns what was kept.
+func (b *limitedBuffer) String() string {
+	return b.buffer.String()
 }

@@ -117,16 +117,21 @@ func (w *hostRouteWatcher) run(done <-chan struct{}, current []netip.Prefix) err
 	}
 }
 
-// settleEvents waits until no route event came for w.settle and drains the events. It
-// returns false if done was closed meanwhile.
+// settleEvents waits until no route event came for w.settle and drains the events, at most
+// for w.pollInterval: routes that never stop changing (a flapping link, a routing daemon)
+// must not postpone the comparison for good. It returns false if done was closed meanwhile.
 func (w *hostRouteWatcher) settleEvents(done <-chan struct{}, events <-chan netlink.RouteUpdate) bool {
 	timer := time.NewTimer(w.settle)
 	defer timer.Stop()
+	latest := time.NewTimer(w.pollInterval)
+	defer latest.Stop()
 	for {
 		select {
 		case <-done:
 			return false
 		case <-timer.C:
+			return true
+		case <-latest.C:
 			return true
 		case _, ok := <-events:
 			if !ok {

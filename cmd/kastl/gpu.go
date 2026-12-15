@@ -482,6 +482,7 @@ func setupGPU(host gpu.Host, files gpu.SetupFiles, arg string, undo bool) error 
 	if err != nil {
 		return err
 	}
+	previous := slices.Clone(configured) // What the files hold now: a failed setup puts it back.
 	if undo {
 		others := sharedGroupGPUs(device, configured)
 		if len(others) > 0 {
@@ -514,24 +515,36 @@ func setupGPU(host gpu.Host, files gpu.SetupFiles, arg string, undo bool) error 
 			return err
 		}
 	}
-	if !onBoot {
-		if !undo {
-			err = loadVFIOModules(host)
-			if err != nil {
-				return err
-			}
+	// Setup writes the files after the binding, and a failure there takes both back: a failed
+	// setup leaves neither a boot configuration nor the GPU at vfio-pci.
+	configure := func() error {
+		var writeErr error
+		changed, writeErr = writeSetupFiles(files, configured, drivers)
+		if writeErr == nil {
+			return nil
 		}
-		err = host.RebindAll(addresses, !undo)
-		if err != nil {
-			return err
+		_, restoreErr := files.Write(previous, undoDrivers(host, previous, gpu.ResolveAlias))
+		if restoreErr != nil {
+			return errors.Join(writeErr, fmt.Errorf("restore the boot configuration: %w", restoreErr))
 		}
+		reloadUdev()
+		return writeErr
 	}
-	if !undo {
-		// Files after the binding: a failed one leaves no boot configuration behind.
-		changed, err = writeSetupFiles(files, configured, drivers)
+	switch {
+	case undo && !onBoot:
+		err = host.RebindAll(addresses, false)
+	case undo:
+	case onBoot:
+		err = configure()
+	default:
+		err = loadVFIOModules(host)
 		if err != nil {
 			return err
 		}
+		err = host.BindAllThen(addresses, configure)
+	}
+	if err != nil {
+		return err
 	}
 
 	if onBoot {

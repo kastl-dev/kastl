@@ -93,7 +93,13 @@ func Build(ctx context.Context, paths state.Paths, opts BuildOptions) error {
 		_ = os.Remove(passwdPath)   // Temporary output; missing after a failed build.
 		_ = os.Remove(homeHashPath) // Temporary output; missing after a failed build.
 	}()
-	err = makeRootDisk(ctx, FinalImage(opts.Name), paths.RootDisk(), passwdPath, homeHashPath, opts.RootDiskBytes, opts.Output)
+	// The new disk takes the place of the old one only when its metadata is complete: a
+	// failure before leaves the old disk with its own metadata.
+	rootDiskTmp := paths.RootDisk() + ".tmp"
+	defer func() {
+		_ = os.Remove(rootDiskTmp) // Left by a failure; renamed away otherwise.
+	}()
+	err = makeRootDisk(ctx, FinalImage(opts.Name), rootDiskTmp, passwdPath, homeHashPath, opts.RootDiskBytes, opts.Output)
 	if err != nil {
 		return err
 	}
@@ -111,7 +117,18 @@ func Build(ctx context.Context, paths state.Paths, opts BuildOptions) error {
 	info.HomeHash = strings.TrimSpace(string(homeHash))
 	info.AgentLevel = seed.AgentLevel
 
-	return state.WriteJSON(paths.ImageInfo(), info)
+	err = os.Rename(rootDiskTmp, paths.RootDisk())
+	if err != nil {
+		return fmt.Errorf("rename root disk: %w", err)
+	}
+	err = state.WriteJSON(paths.ImageInfo(), info)
+	if err != nil {
+		// The metadata of the old disk (users, /home hash, agent level) must not describe the
+		// new one: without any, start asks for a build.
+		_ = os.Remove(paths.ImageInfo()) // Best effort; the write error is the one to report.
+		return err
+	}
+	return nil
 }
 
 // buildBase runs podman build for the user's Containerfile. podman runs in a private
@@ -518,24 +535,19 @@ fi
 mkfs.ext4 -q -F -L kastl-root -d "$mnt" "$2" "$3k"
 `
 
-// makeRootDisk converts the image into a sparse ext4 disk at out. The image /etc/passwd
-// goes to passwdOut, the content hash of its /home to homeHashOut.
+// makeRootDisk converts the image into a sparse ext4 disk at out (a temporary path: the
+// caller renames it into place). The image /etc/passwd goes to passwdOut, the content hash
+// of its /home to homeHashOut.
 func makeRootDisk(ctx context.Context, image, out, passwdOut, homeHashOut string, sizeBytes int64, output io.Writer) error {
-	tmp := out + ".tmp"
-	err := runCmdGroup(ctx, output, "podman", "unshare", "sh", "-c", rootfsScript, "sh", image, tmp,
+	err := runCmdGroup(ctx, output, "podman", "unshare", "sh", "-c", rootfsScript, "sh", image, out,
 		strconv.FormatInt(sizeBytes/1024, 10), passwdOut, strconv.Itoa(errNoSSHD), homeHashOut)
 	if err != nil {
-		_ = os.Remove(tmp) // Best effort cleanup of the partial image.
+		_ = os.Remove(out) // Best effort cleanup of the partial image.
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == errNoSSHD {
 			return fmt.Errorf("image %s needs openssh-server installed", image)
 		}
 		return fmt.Errorf("create root disk from %s: %w", image, err)
-	}
-
-	err = os.Rename(tmp, out)
-	if err != nil {
-		return fmt.Errorf("rename root disk: %w", err)
 	}
 	return nil
 }

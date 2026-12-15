@@ -431,7 +431,7 @@ func (uiBackend) Review(vm inventory.VM, branch string) (review.Source, string, 
 
 	src := review.Source{Dir: vm.Workspace, Base: base, Head: head, SensitivePaths: projectSensitivePaths(vm.Workspace)}
 	merge := func(ctx context.Context) error {
-		return repo.MergeFastForward(ctx, base, head)
+		return repo.MergeFastForward(ctx, current, base, head)
 	}
 	title := fmt.Sprintf("%s · %s ← %s (%s)", vm.Name, termsafe.Line(current), displayRef(branch), shortHash(head))
 	return src, title, merge, nil

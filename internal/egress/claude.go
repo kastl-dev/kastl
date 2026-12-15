@@ -217,9 +217,10 @@ func (c *claudeLogin) masks() []mask {
 	}
 }
 
-// isTokenRequest reports whether req goes to the OAuth token endpoint.
+// isTokenRequest reports whether req goes to the OAuth token endpoint, in any spelling of
+// its path a server may accept (realmPath).
 func isTokenRequest(req *http.Request) bool {
-	return req.Method == http.MethodPost && req.URL.Path == claudeTokenPath
+	return req.Method == http.MethodPost && realmPath(req.URL.Path) == claudeTokenPath
 }
 
 // tokenRequest is a decoded request to the token endpoint, JSON or form encoded.
@@ -343,7 +344,11 @@ func (c *claudeLogin) handleToken(w http.ResponseWriter, req *http.Request, host
 	// The real tokens sent (the refresh token) must not come back in any answer, also not in
 	// an error or after the login was removed.
 	sent := c.masks()
-	status, header, answer, err := c.forward(req.Context(), host, req.Header, body)
+	// Not bound to the guest's request: the endpoint may replace the refresh token with this
+	// call, and an answer dropped because the guest closed its connection would leave a dead
+	// one in the store (the login of every VM lost, the next /login of any VM stored).
+	// The client's timeout bounds the call.
+	status, header, answer, err := c.forward(context.WithoutCancel(req.Context()), host, req.Header, body)
 	if err != nil {
 		http.Error(w, "kastl egress proxy: token endpoint: "+err.Error(), http.StatusBadGateway)
 		return
@@ -463,9 +468,13 @@ func (c *claudeLogin) forward(ctx context.Context, host string, header http.Head
 	default:
 		return 0, nil, nil, fmt.Errorf("answer in content encoding %q cannot be checked for tokens", encoding)
 	}
-	answer, err := io.ReadAll(io.LimitReader(reader, maxTokenBody))
+	answer, err := io.ReadAll(io.LimitReader(reader, maxTokenBody+1))
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("read answer: %w", err)
+	}
+	if len(answer) > maxTokenBody {
+		// Not cut off: a part of an answer could not be parsed, and so its tokens not hidden.
+		return 0, nil, nil, fmt.Errorf("answer larger than %d bytes", maxTokenBody)
 	}
 	header = resp.Header.Clone()
 	header.Del("Content-Encoding") // Decoded above.
@@ -475,17 +484,21 @@ func (c *claudeLogin) forward(ctx context.Context, host string, header http.Head
 
 // storeAnswer stores the tokens of a successful token answer and returns the answer with
 // placeholders instead of the tokens, recording clientID (the client of the exchange). An
-// answer without access token passes unchanged.
+// answer without access token passes unchanged. One that cannot be decoded is refused, like
+// a registry's (swapRealmAnswer): it may hold tokens that could not be kept on the host.
 func (c *claudeLogin) storeAnswer(answer []byte, clientID string) ([]byte, error) {
-	var parsed tokenResponse
-	parseErr := json.Unmarshal(answer, &parsed)
-	if parseErr != nil || parsed.AccessToken == "" {
-		return answer, nil // Not a token answer: nothing to store or hide.
-	}
 	var fields map[string]any
 	err := json.Unmarshal(answer, &fields)
 	if err != nil {
 		return nil, fmt.Errorf("decode token answer: %w", err)
+	}
+	var parsed tokenResponse
+	err = json.Unmarshal(answer, &parsed)
+	if err != nil {
+		return nil, fmt.Errorf("decode token answer: %w", err)
+	}
+	if parsed.AccessToken == "" {
+		return answer, nil // Not a token answer: nothing to store or hide.
 	}
 	tokens := ClaudeTokens{
 		AccessToken:  parsed.AccessToken,

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -433,6 +434,51 @@ func TestHostRebindAllRollback(t *testing.T) {
 	assert.NotContains(t, err.Error(), "give")
 
 	require.NoError(t, host.RebindAll([]string{"0000:02:00.0"}, true))
+}
+
+func TestHostBindAllThenRollsBack(t *testing.T) {
+	sys := fakeSysfs(t,
+		fakePCIDevice{address: "0000:02:00.0", vendor: nvidiaVendor, class: "0x030000", group: 13},
+		fakePCIDevice{address: "0000:02:00.1", vendor: nvidiaVendor, class: "0x040300", group: 13},
+	)
+	devices := filepath.Join(sys, "bus", "pci", "devices")
+	addresses := []string{"0000:02:00.0", "0000:02:00.1"}
+	for _, address := range addresses {
+		require.NoError(t, os.WriteFile(filepath.Join(devices, address, "driver_override"), nil, 0o644))
+	}
+	require.NoError(t, os.WriteFile(filepath.Join(sys, "bus", "pci", "drivers_probe"), nil, 0o644))
+	host := Host{Sysfs: sys}
+	overrides := func() []string {
+		var values []string
+		for _, address := range addresses {
+			values = append(values, host.readBinding(address).override)
+		}
+		return values
+	}
+
+	// Writing the boot configuration fails after the binding: the devices are given back.
+	bound := false
+	err := host.BindAllThen(addresses, func() error {
+		bound = slices.Equal(overrides(), []string{vfioDriver, vfioDriver})
+		return errors.New("write /etc/udev/rules.d: read-only file system")
+	})
+	require.ErrorContains(t, err, "read-only file system")
+	assert.NotContains(t, err.Error(), "give", "the rollback worked")
+	assert.True(t, bound, "configure runs with the devices bound")
+	assert.NotContains(t, overrides(), vfioDriver, "no device stays at vfio-pci")
+
+	// A binding that fails does not run configure.
+	require.NoError(t, os.Remove(filepath.Join(devices, "0000:02:00.1", "driver_override")))
+	err = host.BindAllThen(addresses, func() error {
+		t.Error("configure must not run")
+		return nil
+	})
+	require.Error(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(devices, "0000:02:00.1", "driver_override"), nil, 0o644))
+
+	// Success keeps the binding.
+	require.NoError(t, host.BindAllThen(addresses, func() error { return nil }))
+	assert.Equal(t, []string{vfioDriver, vfioDriver}, overrides())
 }
 
 func TestHostRebindAllRollbackKeepsPreviousBindings(t *testing.T) {

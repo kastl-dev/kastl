@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
+
+	"github.com/kastl-dev/kastl/internal/seed"
 )
 
 const (
@@ -110,9 +112,17 @@ func (p *Proxy) answerDNS(ctx context.Context, query []byte) ([]byte, error) {
 		}
 		var records []netip.Addr
 		for _, addr := range addrs {
-			if addr.Unmap().Is4() {
-				records = append(records, addr.Unmap())
+			addr = addr.Unmap()
+			if !addr.Is4() {
+				continue
 			}
+			if addr == guestOwnAddress() && !p.policy.Open() {
+				// The guest would connect to itself. Only a kastl VM in proxy mode has this
+				// address, i.e. the name is a server on the host of a nested kastl (the
+				// end-to-end tests in the development VM): the proxy connects by name anyway.
+				addr = ipv6OnlyStandIn()
+			}
+			records = append(records, addr)
 		}
 		if len(records) == 0 && len(addrs) > 0 && !p.policy.Open() {
 			// Only IPv6 addresses, but the guest has no IPv6: with a host list the proxy
@@ -243,9 +253,15 @@ func isNotFound(err error) bool {
 	return errors.As(err, &dnsErr) && dnsErr.IsNotFound
 }
 
-// ipv6OnlyStandIn is the A record of allowed names that have only IPv6 addresses (with a
-// host list): 198.51.100.1 (TEST-NET-2, never a real destination). The guest's connection
-// to it reaches the proxy like any other, which connects to the name over IPv6.
+// guestOwnAddress is the guest's own address in proxy mode (seed.GuestProxyAddress).
+func guestOwnAddress() netip.Addr {
+	return netip.MustParseAddr(seed.GuestProxyAddress)
+}
+
+// ipv6OnlyStandIn is the A record of allowed names whose addresses the guest cannot use
+// (with a host list): names that have only IPv6 addresses, or the guest's own address.
+// 198.51.100.1 (TEST-NET-2, never a real destination): the guest's connection to it reaches
+// the proxy like any other, which connects to the name itself.
 func ipv6OnlyStandIn() netip.Addr {
 	return netip.AddrFrom4([4]byte{198, 51, 100, 1})
 }

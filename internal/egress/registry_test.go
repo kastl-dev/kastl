@@ -1,12 +1,14 @@
 package egress
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,9 @@ import (
 
 // fakeRegistry answers like Gitea's container registry: /v2/ challenges, /v2/token trades
 // Basic credentials with the right password for a token, manifests need that token.
+// gitAdvertisement is the start of an answer to git's info/refs request.
+const gitAdvertisement = "001e# service=git-upload-pack\n0000"
+
 type fakeRegistry struct {
 	password string
 
@@ -33,7 +38,19 @@ func (f *fakeRegistry) token() string {
 
 func (f *fakeRegistry) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
-	case req.URL.Path == "/v2/token" || req.URL.Path == "/token":
+	case strings.HasSuffix(req.URL.Path, "/info/refs"):
+		// git's smart HTTP discovery: `service=` in the query, but no token request.
+		_, password, _ := req.BasicAuth()
+		if password != f.password {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/x-git-upload-pack-advertisement")
+		_, _ = fmt.Fprint(w, gitAdvertisement)
+	case strings.HasPrefix(req.URL.Path, "/v2/demo/blobs/"):
+		w.Header().Set("Content-Length", "1234")
+	// A lenient server: other spellings of the realm path reach the token endpoint too.
+	case strings.EqualFold(path.Clean(req.URL.Path), "/v2/token") || req.URL.Path == "/token":
 		_, password, ok := req.BasicAuth()
 		if !ok || password != f.password {
 			w.WriteHeader(http.StatusUnauthorized)
@@ -128,6 +145,34 @@ func TestProxyRegistry(t *testing.T) {
 		assert.Contains(t, body, "kastl_gitea_registry")
 	})
 
+	t.Run("other spellings of the realm path are swapped too", func(t *testing.T) {
+		for _, spelling := range []string{"/v2/%74oken", "/v2/token/", "//v2/token", "/v2/./token", "/v2/x/../token", "/V2/Token"} {
+			status, body, _ := get(t, client, "https://registry.test"+spelling, http.Header{"Authorization": {basic}})
+			require.Equal(t, http.StatusOK, status, spelling)
+			assert.NotContains(t, body, "jwt-REAL", spelling)
+			assert.Contains(t, body, "kastl_gitea_registry", spelling)
+		}
+	})
+
+	t.Run("git over HTTPS passes although its query has service=", func(t *testing.T) {
+		status, body, _ := get(t, client, "https://registry.test/org/repo.git/info/refs?service=git-upload-pack",
+			http.Header{"Authorization": {basic}})
+		require.Equal(t, http.StatusOK, status)
+		assert.Equal(t, gitAdvertisement, body)
+	})
+
+	t.Run("a HEAD answer keeps its Content-Length", func(t *testing.T) {
+		req, err := http.NewRequestWithContext(context.Background(), http.MethodHead, "https://registry.test/v2/demo/blobs/sha256:abc", nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+token)
+		resp, err := client.Do(req)
+		require.NoError(t, err)
+		_ = resp.Body.Close() // No body.
+		assert.Equal(t, http.StatusOK, resp.StatusCode)
+		assert.Equal(t, "1234", resp.Header.Get("Content-Length"))
+		assert.EqualValues(t, 1234, resp.ContentLength)
+	})
+
 	t.Run("a token answer that is not JSON is refused", func(t *testing.T) {
 		status, body, _ := get(t, client, "https://registry.test/v2/token?text=1", http.Header{"Authorization": {basic}})
 		assert.Equal(t, http.StatusBadGateway, status)
@@ -165,12 +210,44 @@ func TestRegistryTokensLearnRealm(t *testing.T) {
 		`Bearer realm="https://git.example.com:8443/other-port"`,
 	}}
 	tokens.learnRealm(header, hosts)
-	assert.True(t, tokens.isRealm("git.example.com", "/auth/token", nil))
-	assert.True(t, tokens.isRealm("git.example.com", defaultRealmPath, nil))
-	assert.False(t, tokens.isRealm("evil.example.org", "/steal", nil), "realms only on the credential's hosts")
-	assert.False(t, tokens.isRealm("git.example.com", "/plain", nil))
-	assert.False(t, tokens.isRealm("git.example.com", "/other-port", nil))
-	assert.True(t, tokens.isRealm("git.example.com", "/token", url.Values{"service": {"ghcr.io"}}), "a token request to a realm not seen yet")
+	tests := []struct {
+		host, path string
+		query      url.Values
+		want       realmMatch
+	}{
+		{"git.example.com", "/auth/token", nil, realmKnown},
+		{"git.example.com", "/auth/token/", nil, realmKnown},
+		{"git.example.com", "//auth/./Token", nil, realmKnown},
+		{"git.example.com", defaultRealmPath, nil, realmKnown},
+		{"git.example.com", "/v2/token/", nil, realmKnown},
+		{"git.example.com", "/v2//token", nil, realmKnown},
+		{"git.example.com", "/v2/x/../TOKEN", nil, realmKnown},
+		{"evil.example.org", "/steal", nil, realmNone}, // Realms only on the credential's hosts.
+		{"git.example.com", "/plain", nil, realmNone},
+		{"git.example.com", "/other-port", nil, realmNone},
+		{"git.example.com", "/v2/tokens", nil, realmNone},
+		// A token request to a realm not seen yet, or git.
+		{"git.example.com", "/token", url.Values{"service": {"ghcr.io"}}, realmLikely},
+		{"git.example.com", "/org/repo.git/info/refs", url.Values{"service": {"git-upload-pack"}}, realmLikely},
+	}
+	for _, test := range tests {
+		assert.Equal(t, test.want, tokens.isRealm(test.host, test.path, test.query), test.host+test.path)
+	}
+}
+
+func TestIsJSON(t *testing.T) {
+	tests := map[string]bool{
+		"application/json":                            true,
+		"application/json; charset=utf-8":             true,
+		"Application/JSON":                            true,
+		"application/vnd.oci.image.manifest.v1+json":  true,
+		"application/x-git-upload-pack-advertisement": false,
+		"text/plain":                                  false,
+		"":                                            false,
+	}
+	for contentType, want := range tests {
+		assert.Equal(t, want, isJSON(http.Header{"Content-Type": {contentType}}), contentType)
+	}
 }
 
 func TestRegistryTokensExpireAndBound(t *testing.T) {

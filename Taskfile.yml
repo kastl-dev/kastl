@@ -24,12 +24,12 @@ vars:
   # which holds the signing key (task release:sign) and uploads the files. task clean empties it.
   RELEASE_DIR: "{{.BIN_DIR}}/release"
   # Version of 'task release' and 'task release:sign': the nearest tag; on another commit or with
-  # uncommitted changes the commit hash is appended (v1.0.0-1a2b3c4), so such a build never takes
-  # the place of the tagged release.
+  # uncommitted changes (untracked files too: Go compiles them) the commit hash is appended
+  # (v1.0.0-1a2b3c4), so such a build never takes the place of the tagged release.
   RELEASE_VERSION:
     sh: |
       tag=$(git describe --tags --abbrev=0 2>/dev/null) || exit 0
-      if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ] || ! git diff --quiet HEAD; then
+      if [ "$(git rev-list -n 1 "$tag")" != "$(git rev-parse HEAD)" ] || [ -n "$(git status --porcelain)" ]; then
         tag="$tag-$(git rev-parse --short HEAD)"
       fi
       echo "$tag"

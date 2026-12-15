@@ -580,3 +580,30 @@ func TestReplaceBusySSHPort(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "start again")
 }
+
+func TestIsTerminal(t *testing.T) {
+	null, err := os.Open(os.DevNull)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = null.Close() })
+	assert.False(t, isTerminal(null), "a character device, but no terminal: `kastl start </dev/null`")
+
+	regular, err := os.Create(filepath.Join(t.TempDir(), "file"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = regular.Close() })
+	assert.False(t, isTerminal(regular))
+
+	reader, writer, err := os.Pipe()
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_ = reader.Close()
+		_ = writer.Close()
+	})
+	assert.False(t, isTerminal(reader))
+
+	pty, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("no pseudo terminal: %v", err)
+	}
+	t.Cleanup(func() { _ = pty.Close() })
+	assert.True(t, isTerminal(pty))
+}

@@ -531,6 +531,33 @@ func (h Host) RebindAll(addresses []string, vfio bool) error {
 	return nil
 }
 
+// BindAllThen binds the devices at addresses to vfio-pci (RebindAll) and runs configure, which
+// makes the binding permanent (the boot configuration). If configure fails, the devices are
+// put back as they were before this call, so a failed setup does not keep the GPU from the
+// host until the next boot. A failed rollback is part of the error.
+func (h Host) BindAllThen(addresses []string, configure func() error) error {
+	before := make([]binding, len(addresses))
+	for i, address := range addresses {
+		before[i] = h.readBinding(address)
+	}
+	err := h.RebindAll(addresses, true)
+	if err != nil {
+		return err
+	}
+	err = configure()
+	if err == nil {
+		return nil
+	}
+	errs := []error{err}
+	for i, address := range addresses {
+		rollbackErr := h.restore(address, before[i])
+		if rollbackErr != nil {
+			errs = append(errs, fmt.Errorf("give %s back to its driver: %w", address, rollbackErr))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // binding is the driver state of a PCI device that Rebind changes.
 type binding struct {
 	// driver is the bound driver, empty without one.

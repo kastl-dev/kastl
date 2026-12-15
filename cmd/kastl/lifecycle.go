@@ -136,7 +136,12 @@ func (w *workspace) destroy(force, recreate bool) (err error) {
 		if fetchErr != nil {
 			fmt.Fprintf(os.Stderr, "warning: could not fetch from the VM, commits not fetched before are lost: %s\n", termsafe.String(fetchErr.Error()))
 		}
-		_, commits := vmOnlyBranches(inspectCtx, repo)
+		_, commits, err := vmOnlyBranches(inspectCtx, repo)
+		if err != nil {
+			// Only what the prompt shows: the branches to save are determined again, strictly,
+			// after the stop.
+			fmt.Fprintf(os.Stderr, "warning: could not check for VM commits: %s\n", termsafe.String(err.Error()))
+		}
 		dirty := w.uncommittedInVM(inspectCtx)
 		var unfetched []string
 		if !fetched && fetchErr == nil {
@@ -230,7 +235,17 @@ func (w *workspace) destroy(force, recreate bool) (err error) {
 		}
 	}
 
-	branches, _ := vmOnlyBranches(backupCtx, repo)
+	branches, _, err := vmOnlyBranches(backupCtx, repo)
+	switch {
+	case err == nil:
+	case backupCtx.Err() == nil && !repo.InWorkTree(backupCtx):
+		// No repository any more (deleted since the start): no vm/* refs to save either.
+		fmt.Fprintf(os.Stderr, "warning: %s is not in a git repository any more, no VM commits to save\n", w.Dir)
+	default:
+		// Not knowing which branches hold VM commits must not count as "none".
+		return fmt.Errorf("find the VM commits to save: %w (the VM is stopped, but nothing was deleted; "+
+			"run 'kastl destroy' again)", err)
+	}
 	stamp := time.Now().Format("20060102-150405")
 	for _, branch := range branches {
 		ref, err := repo.Backup(backupCtx, branch, stamp)
@@ -383,14 +398,15 @@ func (w *workspace) fetchFromVM(ctx context.Context) (repo gitsync.Repo, fetched
 	return repo, true, nil
 }
 
-// vmOnlyBranches returns the fetched VM branches with commits missing on the host and the
-// number of these commits. Problems are reported as warnings only: destroy must also work
-// for broken VMs.
-func vmOnlyBranches(ctx context.Context, repo gitsync.Repo) ([]string, int) {
+// vmOnlyBranches returns the fetched VM branches to back up before the vm/* refs go, and
+// the number of their commits missing on the host. A branch whose commits cannot be
+// compared is among them (warning): saving one ref too many costs nothing, missing one
+// loses commits. It fails if the branches cannot be listed: nothing is known then, and
+// "no branches" would mean "nothing to save".
+func vmOnlyBranches(ctx context.Context, repo gitsync.Repo) ([]string, int, error) {
 	names, err := repo.RemoteBranches(ctx)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "warning: could not check for VM commits: %s\n", termsafe.String(err.Error()))
-		return nil, 0
+		return nil, 0, err
 	}
 	var (
 		branches []string
@@ -399,7 +415,9 @@ func vmOnlyBranches(ctx context.Context, repo gitsync.Repo) ([]string, int) {
 	for _, branch := range names {
 		commits, err := repo.OnlyInVM(ctx, branch)
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "warning: could not check %s: %s\n", displayRef(branch), termsafe.String(err.Error()))
+			fmt.Fprintf(os.Stderr, "warning: could not check %s, it is saved as it is: %s\n",
+				displayRef(branch), termsafe.String(err.Error()))
+			branches = append(branches, branch)
 			continue
 		}
 		if len(commits) > 0 {
@@ -407,7 +425,7 @@ func vmOnlyBranches(ctx context.Context, repo gitsync.Repo) ([]string, int) {
 			count += len(commits)
 		}
 	}
-	return branches, count
+	return branches, count, nil
 }
 
 // savedUnfetchedBranches returns the guest branches whose head in the repository status

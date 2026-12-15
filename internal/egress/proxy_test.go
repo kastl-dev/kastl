@@ -565,6 +565,66 @@ func TestProxyClaudeLogin(t *testing.T) {
 	})
 }
 
+// A refresh may replace the refresh token upstream: its answer is stored also when the guest
+// closes its connection meanwhile, or the store would keep a dead token.
+func TestProxyClaudeRefreshSurvivesGuestDisconnect(t *testing.T) {
+	pki := newTestPKI(t)
+	arrived := make(chan struct{})
+	release := make(chan struct{})
+	upstream := pki.startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		close(arrived)
+		<-release
+		writeJSON(w, http.StatusOK, map[string]any{
+			"access_token": "sk-ant-oat01-REAL2", "refresh_token": "sk-ant-ort01-REAL2", "expires_in": 3600,
+		})
+	}), "platform.claude.test")
+	proxy := startProxy(t, Spec{
+		Credentials: []Credential{{
+			Name: "claude", Service: "claude", Hosts: []string{"platform.claude.test"},
+			Placeholder: ClaudeAccessPlaceholder, Login: true,
+		}},
+		TestHosts:  map[string][]netip.AddrPort{"platform.claude.test": {upstream}},
+		TestRootCA: pki.rootPath,
+	})
+	store := TokenStore{Dir: proxy.spec.TokenDir}
+	require.NoError(t, store.Save("claude", ClaudeTokens{
+		AccessToken: "sk-ant-oat01-REAL1", RefreshToken: "sk-ant-ort01-REAL1",
+		ExpiresAt: time.Now().UnixMilli(), ClientID: "claude-code",
+	}))
+	client := proxy.guestClient(t, forgedDst+":443", proxy.guestRoots(t, pki))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	failed := make(chan error, 1)
+	go func() {
+		body := `{"grant_type":"refresh_token","refresh_token":"` + ClaudeRefreshPlaceholder + `"}`
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://platform.claude.test/v1/oauth/token", strings.NewReader(body))
+		if err != nil {
+			failed <- err
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := client.Do(req)
+		if err == nil {
+			_ = resp.Body.Close() // Not expected: the request is cancelled.
+		}
+		failed <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refresh did not reach the token endpoint")
+	}
+	cancel() // The guest goes away while the endpoint works.
+	require.Error(t, <-failed)
+	time.Sleep(100 * time.Millisecond) // Let the proxy notice.
+	close(release)
+
+	require.Eventually(t, func() bool {
+		tokens, err := store.Load("claude")
+		return err == nil && tokens != nil && tokens.RefreshToken == "sk-ant-ort01-REAL2"
+	}, 5*time.Second, 20*time.Millisecond, "the new tokens are stored although the guest is gone")
+}
+
 // queryDNS sends a DNS query through the proxy's DNS socket.
 func queryDNS(t *testing.T, proxy *testProxy, name string, qtype dnsmessage.Type) dnsmessage.Message {
 	t.Helper()
@@ -696,6 +756,25 @@ func TestProxyPlainHTTPEveryRequestChecked(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, status)
 	assert.Contains(t, body, "blocked.test is not allowed by network.internet")
 	assert.Contains(t, hostsOf(proxy.status.snapshot().Blocked), "blocked.test")
+}
+
+// A name that resolves to the guest's own address (a server on the host of a nested kastl,
+// itself a kastl VM in proxy mode) gets a stand-in: the guest would connect to itself.
+func TestProxyHostAtGuestAddress(t *testing.T) {
+	own := netip.AddrPortFrom(guestOwnAddress(), 8443)
+	listed := startProxy(t, Spec{
+		Hosts:     [][]string{{"nested.test"}},
+		TestHosts: map[string][]netip.AddrPort{"nested.test": {own}},
+	})
+	answer := queryDNS(t, listed, "nested.test.", dnsmessage.TypeA)
+	require.Len(t, answer.Answers, 1)
+	assert.Equal(t, ipv6OnlyStandIn(), netip.AddrFrom4(answer.Answers[0].Body.(*dnsmessage.AResource).A))
+
+	// Without a host list the proxy connects to the address the guest uses: it stays.
+	open := startProxy(t, Spec{TestHosts: map[string][]netip.AddrPort{"nested.test": {own}}})
+	answer = queryDNS(t, open, "nested.test.", dnsmessage.TypeA)
+	require.Len(t, answer.Answers, 1)
+	assert.Equal(t, guestOwnAddress(), netip.AddrFrom4(answer.Answers[0].Body.(*dnsmessage.AResource).A))
 }
 
 func TestProxyIPv6OnlyHost(t *testing.T) {

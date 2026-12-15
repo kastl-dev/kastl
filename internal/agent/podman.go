@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -102,10 +103,43 @@ func podmanCommands(podman string, args []string, u *guestUser, env []string, cg
 	return append(commands, podmanCommand{cmd: cmd, uid: u.UID, as: u.Name})
 }
 
+// containerRestart is the start of the containers at boot, running in the background. A
+// shutdown settles it before it stops containers: otherwise a `podman start` still running
+// could start containers after the shutdown looked for running ones, and they would be
+// killed with the remaining processes instead of being stopped.
+type containerRestart struct {
+	stopping atomic.Bool
+	done     chan struct{}
+}
+
+// startContainerRestart runs run in the background. run starts the containers step by step
+// and asks stopping before each step.
+func startContainerRestart(run func(stopping func() bool)) *containerRestart {
+	c := &containerRestart{done: make(chan struct{})}
+	go func() {
+		defer close(c.done)
+		run(c.stopping.Load)
+	}()
+	return c
+}
+
+// settle keeps further steps from starting and waits until the running one ended, at most
+// timeout. It reports whether the restart ended.
+func (c *containerRestart) settle(timeout time.Duration) bool {
+	c.stopping.Store(true)
+	select {
+	case <-c.done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
+}
+
 // restartContainers starts the containers with restart policy "always" or "unless-stopped", as
-// podman-restart.service does on systemd systems, for root and for the login user.
-// Failures are only logged: they concern single containers, not the VM.
-func restartContainers(logger *slog.Logger, r *reaper, u *guestUser, env []string, cgroup *os.File) {
+// podman-restart.service does on systemd systems, for root and for the login user, unless
+// stopping reports a shutdown before a user's turn. Failures are only logged: they concern
+// single containers, not the VM.
+func restartContainers(logger *slog.Logger, r *reaper, u *guestUser, env []string, cgroup *os.File, stopping func() bool) {
 	podman := lookPath("podman", systemPath)
 	if podman == "" {
 		return
@@ -115,6 +149,10 @@ func restartContainers(logger *slog.Logger, r *reaper, u *guestUser, env []strin
 	// Repeated filters on the same key match any of the values.
 	args := []string{"start", "--all", "--filter", "restart-policy=always", "--filter", "restart-policy=unless-stopped"}
 	for _, c := range podmanCommands(podman, args, u, env, cgroup) {
+		if stopping() {
+			logger.Info("shutdown requested, containers not started", "user", c.as)
+			return
+		}
 		runLogged(logger, r, c.cmd, c.as)
 	}
 }

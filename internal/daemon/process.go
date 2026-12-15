@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf8"
+
+	"github.com/kastl-dev/kastl/internal/state"
 )
 
 // Arg is the hidden first CLI argument that switches the kastl binary into daemon mode.
@@ -426,6 +428,14 @@ func RunningPID(pidFile string) (int, error) {
 		return 0, nil // PID was reused by another program or the daemon of another VM.
 	}
 	return pid, nil
+}
+
+// Running reports whether the daemon of the VM with paths runs. A PID file that cannot be
+// read counts as running: callers use it to keep the ports of running VMs apart
+// (state.Roots.OtherVMPorts).
+func Running(paths state.Paths) bool {
+	pid, err := RunningPID(paths.PIDFile())
+	return err != nil || pid != 0
 }
 
 // isDaemonCmdline reports whether a NUL separated /proc cmdline belongs to the kastl daemon

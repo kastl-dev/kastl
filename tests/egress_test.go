@@ -29,6 +29,7 @@ import (
 
 	"github.com/kastl-dev/kastl/internal/config"
 	"github.com/kastl-dev/kastl/internal/egress"
+	"github.com/kastl-dev/kastl/internal/seed"
 )
 
 // Names of the fake upstream servers. The egress proxy resolves them to the servers on the
@@ -80,6 +81,13 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func TestVMEgress(t *testing.T) {
 	t.Parallel()
 	hostIP := hostIPv4(t)
+	// The address the guest uses where it chooses one itself (the proxy decides by name). In a
+	// kastl VM in proxy mode (developing kastl in kastl) this computer has the address every
+	// such guest has: the guest would reach itself, so it takes an unused one.
+	guestDst := hostIP
+	if hostIP == seed.GuestProxyAddress {
+		guestDst = "198.51.100.1"
+	}
 	root, rootPath := testRootCA(t)
 	server := &upstream{auth: map[string]string{}}
 	tlsAddr := startTLSServer(t, hostIP, root, server, allowedHost, blockedHost, credHost, claudeHost)
@@ -159,26 +167,26 @@ credentials:
 			assert.Contains(t, out, "Could not resolve host")
 
 			// The address the guest connects to does not matter, only the name.
-			out, err = p.ExecErr(upstreamCurl + " --resolve " + blockedHost + ":443:" + hostIP + " https://" + blockedHost + "/ 2>&1")
+			out, err = p.ExecErr(upstreamCurl + " --resolve " + blockedHost + ":443:" + guestDst + " https://" + blockedHost + "/ 2>&1")
 			require.Error(t, err, out)
 			assert.Equal(t, "host="+allowedHost+" auth= echo=",
 				p.Exec(upstreamCurl+" --fail --resolve "+allowedHost+":443:203.0.113.9 https://"+allowedHost+"/"))
-			out, err = p.ExecErr("curl -sS --fail --resolve " + blockedHost + ":80:" + hostIP + " http://" + blockedHost + "/ 2>&1")
+			out, err = p.ExecErr("curl -sS --fail --resolve " + blockedHost + ":80:" + guestDst + " http://" + blockedHost + "/ 2>&1")
 			require.Error(t, err)
 			assert.Contains(t, out, "403")
-			assert.Contains(t, p.Exec("curl -sS --resolve "+blockedHost+":80:"+hostIP+" http://"+blockedHost+"/"),
+			assert.Contains(t, p.Exec("curl -sS --resolve "+blockedHost+":80:"+guestDst+" http://"+blockedHost+"/"),
 				"is not allowed by network.internet")
 
 			// Other protocols do not pass: the agent accepts every connection (transparent
 			// proxy), the proxy closes it without an answer. UDP other than DNS goes nowhere.
-			assert.Empty(t, p.Exec("echo SSH-2.0-test | timeout 5 nc "+hostIP+" 22 || true"))
-			assert.Empty(t, p.Exec("(echo x | timeout 3 nc -u "+hostIP+" 9) 2>/dev/null || true"))
+			assert.Empty(t, p.Exec("echo SSH-2.0-test | timeout 5 nc "+guestDst+" 22 || true"))
+			assert.Empty(t, p.Exec("(echo x | timeout 3 nc -u "+guestDst+" 9) 2>/dev/null || true"))
 
-			statusEventually(t, p, "Blocked:   "+hostIP+":22 (not TLS)")
+			statusEventually(t, p, "Blocked:   "+guestDst+":22 (not TLS)")
 			status := p.Kastl("status")
 			assert.Contains(t, status, "Blocked:   "+blockedHost)
 			assert.Contains(t, status, "Blocked:   example.com")
-			assert.Contains(t, status, "Blocked:   "+hostIP+":22 (not TLS)")
+			assert.Contains(t, status, "Blocked:   "+guestDst+":22 (not TLS)")
 		}},
 		{"credential", func(t *testing.T, p *project) {
 			placeholder := p.Exec("echo $CUSTOM_TOKEN")

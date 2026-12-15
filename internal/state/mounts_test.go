@@ -14,10 +14,12 @@ func TestParseMountPoints(t *testing.T) {
 23 22 0:22 / /home rw - ext4 /dev/vdb rw
 24 22 0:23 / /run/media/me/My\040Drive rw - vfat /dev/sda1 rw
 25 22 0:24 / /odd\134name rw - tmpfs tmpfs rw
+26 22 0:25 / /run/media/me/No Break Drive rw - vfat /dev/sdb1 rw
 broken line
 
 `)
-	assert.Equal(t, []string{"/", "/home", "/run/media/me/My Drive", `/odd\name`}, parseMountPoints(mountinfo))
+	assert.Equal(t, []string{"/", "/home", "/run/media/me/My Drive", `/odd\name`, "/run/media/me/No\u00a0Break\u2003Drive"},
+		parseMountPoints(mountinfo), "only spaces separate fields: other white space is part of the path")
 }
 
 func TestUnescapeMountPath(t *testing.T) {

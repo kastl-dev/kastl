@@ -194,7 +194,7 @@ func showBackup(vmID, id string) error {
 		return nil
 	}
 
-	err = repo.MergeFastForward(ctx, base, b.Head)
+	err = repo.MergeFastForward(ctx, current, base, b.Head)
 	if err != nil {
 		return fmt.Errorf("%w (if %s diverged, restore the backup as a branch: kastl backups restore %s)",
 			err, current, termsafe.Line(b.ID))

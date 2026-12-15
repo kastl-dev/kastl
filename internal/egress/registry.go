@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime"
 	"net/http"
 	"net/url"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -80,24 +82,66 @@ func (r *registryTokens) learnRealm(header http.Header, hosts []string) {
 		}
 		r.mu.Lock()
 		if len(r.realms) < maxRealms {
-			r.realms[host+parsed.EscapedPath()] = true
+			r.realms[host+realmPath(parsed.Path)] = true
 		}
 		r.mu.Unlock()
 	}
 }
 
-// isRealm reports whether a request asks the registry of host for a token: a realm a
-// challenge named, the usual realm path, or a request shaped like a token request
-// (`service=` in the query, as the token protocol sends it). The last two also catch realms
-// the proxy has not seen a challenge for (after a proxy restart clients use cached
-// challenges).
-func (r *registryTokens) isRealm(host, path string, query url.Values) bool {
-	if path == defaultRealmPath || query.Has("service") {
-		return true
+// realmMatch says how sure the proxy is that a request asks a registry for a token.
+type realmMatch int
+
+const (
+	// realmNone is no token request.
+	realmNone realmMatch = iota
+	// realmLikely is a request shaped like a token request (`service=` in the query, as the
+	// token protocol sends it). It catches realms the proxy has not seen a challenge for
+	// (after a proxy restart clients use cached challenges), but also other requests, e.g.
+	// git's `info/refs?service=git-upload-pack`: only a JSON answer is swapped.
+	realmLikely
+	// realmKnown is a realm a challenge named, or the usual realm path. An answer that is
+	// not a JSON object is refused.
+	realmKnown
+)
+
+// realmAnswer is the registry whose token endpoint a request asks, and how sure that is.
+type realmAnswer struct {
+	registry *registryTokens
+	match    realmMatch
+}
+
+// realmPath returns the form in which realm paths are compared: decoded, cleaned (no
+// duplicate or trailing slashes, no dot segments) and in lower case, so no spelling a
+// server may take for the realm gets past the comparison (`/v2/%74oken`, `/v2/token/`,
+// `//v2/token`). Matching too much only swaps or refuses one answer more.
+func realmPath(decoded string) string {
+	return strings.ToLower(path.Clean("/" + decoded))
+}
+
+// isRealm reports whether a request to the decoded path of host asks the registry for a
+// token.
+func (r *registryTokens) isRealm(host, decodedPath string, query url.Values) realmMatch {
+	normalized := realmPath(decodedPath)
+	if normalized == defaultRealmPath {
+		return realmKnown
 	}
 	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.realms[host+path]
+	known := r.realms[host+normalized]
+	r.mu.Unlock()
+	switch {
+	case known:
+		return realmKnown
+	case query.Has("service"):
+		return realmLikely
+	default:
+		return realmNone
+	}
+}
+
+// isJSON reports whether header declares a JSON body.
+func isJSON(header http.Header) bool {
+	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
+	return err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
 }
 
 // bearerRealm returns the realm parameter of a Bearer challenge, or "".

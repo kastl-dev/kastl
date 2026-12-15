@@ -50,7 +50,9 @@ kastl daemon (one per VM, closer-managed)
 - State: `$XDG_DATA_HOME/kastl/vms/<id>/` (disks, keys, known_hosts, ssh_port, workspace binding,
   image.json, guest.json); `$XDG_RUNTIME_DIR/kastl/<id>/` (sockets, PID files, daemon.log,
   console.log, daemon.json); extracted assets in `~/.cache/kastl/embedded/<sha256>/`.
-- Disks: `root.img` recreated by every build; `data.img` created on the first start and
+- Disks: `root.img` recreated by every build (built as `root.img.tmp` and renamed once its
+  metadata was read, then `image.json` is written; if that fails it is removed, so the metadata
+  of the old disk never describes the new one); `data.img` created on the first start and
   initialized with the image's `/home` (content hash `ImageInfo.HomeHash` from the build, recorded
   in `<data>/home-hash`; start/status warn when a rebuilt image's `/home` differs);
   `seed.img` rewritten on every start. A larger `vm.dataDisk` of the local override grows
@@ -73,7 +75,8 @@ NOFILE limits (children 1024:524288; the agent re-executes itself once so the Go
 delegation to the login user (`kastl.user`), sysctl defaults + the image's `sysctl.d` (unknown keys
 ignored), `e2fsck -p` of both disks (see below), tmpfiles, `/dev/log` to the console, `/dev/mqueue`,
 a stable `/etc/machine-id`, the host time zone (zone file via seed if the image lacks tzdata),
-Ctrl-Alt-Del off, ACPI power button, podman restart policies on boot and `podman stop` on shutdown,
+Ctrl-Alt-Del off, ACPI power button, podman restart policies on boot and `podman stop` on shutdown
+(which first lets a still running start at boot end and start nothing further, `containerRestart`),
 daily `fstrim`/`/var/tmp` cleanup (depth ≤ 64, entries read in chunks)/logrotate, free page
 reporting, zram swap (half the memory, zstd, `vm.swappiness=100`; no swap on disk, which would leave
 guest memory on the data disk). Podman drop-in: `cgroupfs`, `file` events, `k8s-file` logs, nftables
@@ -138,8 +141,8 @@ repo status 15 s; 5 s at shutdown).
   as NAT64 `64:ff9b::/96`) plus `netfilter.HostRoutePrefixes`: the daemon reads all host routing
   tables at start and blocks every route that does not go the way of a default route (on-link LANs
   incl. global IPv6, VPN routes, bridges, local addresses; IPv4 ones also as NAT64). The daemon
-  keeps them current (`hostRouteWatcher`: netlink route events, 500 ms settle, compared every 10 s
-  anyway) and sends changes to the sandbox over its control socket `<runtime>/netfilter.sock`
+  keeps them current (`hostRouteWatcher`: netlink route events, 500 ms settle but at most 10 s
+  while events keep coming, compared every 10 s anyway) and sends changes to the sandbox over its control socket `<runtime>/netfilter.sock`
   (`netfilter.SendUpdate`, 0600; the daemon cannot enter the namespace itself, setns into a user
   namespace needs a single-threaded process): it replaces the nftables table in one transaction and
   syncs the prohibit routes. A failed update is retried and warned about once. No policy routing
@@ -206,15 +209,21 @@ repo status 15 s; 5 s at shutdown).
   streams keep flowing; gzip answers are decoded, other encodings refused with 502), trailers
   (`trailerMasker`, when ReverseProxy closes the body before copying them) and 1xx answers such
   as 103 Early Hints (`maskingTransport`: a client trace composed before ReverseProxy's masks
-  their headers in place). Upgrades
+  their headers in place). Answers without a body (to `HEAD`, 204, 304) keep their
+  `Content-Length`; all others lose it, since masking may change the length. Upgrades
   (WebSocket) of requests that carry a secret are refused (501): the raw stream is not masked.
   When a secret is not available, the guest gets a 503 without the host's error text. The daemon
   reads the secrets (`credentialManager`: file, or command as argv without shell, stdin
-  `/dev/null`, 30 s, 64 KiB; never in the proxy, never in a spec file) and hands them over the
+  `/dev/null`, 30 s, 64 KiB of output, of its error output the first 2 KiB for the message;
+  never in the proxy, never in a spec file) and hands them over the
   control socket `<runtime>/egress-control.sock` (JSON lines, not a vsock port); every refresh
-  interval and when the proxy reports a 401 (at most once a minute per credential: the proxy
-  limits itself, and the daemon enforces it on its own, `minAskedRefresh`, since the proxy parses
-  guest traffic; names it does not know are ignored). Failures are keyed daemon
+  interval and when the proxy reports a 401 or a request for a secret it does not have (at most
+  once a minute per credential: the proxy limits itself, and the daemon enforces it on its own,
+  `minAskedRefresh`, since the proxy parses guest traffic; names it does not know are ignored).
+  A failed fetch is repeated after a minute, then after twice as long each time, at most the
+  refresh interval (`retryFailedFetch`). When and what was fetched last is kept across the
+  proxy's control connections: a proxy that connects again gets the last results, no new
+  fetches, so it cannot make host commands run by reconnecting. Failures are keyed daemon
   warnings. The agent installs the CA (`/usr/local/share/ca-certificates/kastl-egress.crt`,
   `update-ca-certificates` or `update-ca-trust`, else appended between markers to known bundles;
   removed again without credentials) and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
@@ -224,22 +233,30 @@ repo status 15 s; 5 s at shutdown).
   `~/.config/containers/auth.json` and `~/.docker/config.json` (descriptors, no symlinks; the
   user's entries stay, kastl's entries of removed credentials go). The proxy learns token
   endpoints from `WWW-Authenticate: Bearer realm=…` of 401 answers (only on the credential's
-  hosts, https/443; `/v2/token` and requests with a `service=` query, the token protocol's
-  shape, always count, so realms from cached challenges are caught after a proxy restart) and
+  hosts, https/443; `/v2/token` always counts, so realms from cached challenges are caught after
+  a proxy restart; paths are compared decoded, cleaned and in lower case, `realmPath`, so
+  `/v2/%74oken`, `/v2/token/` or `//v2/token` do not get past) and
   answers a request that carries the secret to a realm with `token`/`access_token`/
   `refresh_token` swapped for placeholders `kastl_<name>_registry<hex>_placeholder` (at most 256
   per credential, kept until `expires_in`, else 24 h, in memory only); a realm answer that is no
-  JSON object is refused (502). Later requests to the credential's hosts get the real tokens,
+  JSON object is refused (502). Requests elsewhere with a `service=` query, the token protocol's
+  shape, are swapped too if the answer is JSON (`realmLikely`: realms on other paths after a
+  proxy restart); other answers pass, since git over HTTPS has that shape as well
+  (`info/refs?service=git-upload-pack`). Later requests to the credential's hosts get the real tokens,
   and the tokens a request carried are masked in its answer (not all kept tokens in every
   answer: that would slow layer downloads down). Root disks record `ImageInfo.AgentLevel`; `start` refuses features the
-  agent of an older root disk lacks (`seed.*AgentLevel`).
+  agent of an older root disk lacks (`seed.*AgentLevel`); a restart checks it before it stops the
+  VM (`preflightRestart`).
 - Claude subscription (`service: claude`, `claude.go`): the tokens of a login are kept in
   `$XDG_DATA_HOME/kastl/credentials/<name>.json` (0600, `flock` per name, shared by all VMs). The
   proxy answers `POST /v1/oauth/token` on the credential hosts: a refresh with the placeholder
   refresh token is answered from the store while the stored token is valid for more than 5 min,
   else sent upstream with the real refresh token (an `invalid_grant` answer removes the stored
-  login). While a login is stored, every other token request (the code exchange of `/login`, a
-  refresh token of the VM's own) is answered with its placeholders and never stored, so a VM
+  login; the upstream call is not bound to the guest's request, so the answer is stored also when
+  the guest closes its connection: the refresh token may have been replaced by then). A
+  successful answer that is no JSON object or larger than 1 MiB is refused (502), like a
+  registry's: its tokens could not be kept on the host. While a login is stored, every other
+  token request (the code exchange of `/login`, a refresh token of the VM's own) is answered with its placeholders and never stored, so a VM
   cannot swap the account under the other VMs; without one, a successful exchange is stored and
   returned with the placeholders `sk-ant-oat01-kastl-placeholder` /
   `sk-ant-ort01-kastl-placeholder`. API requests get the stored access token. The seed carries the
@@ -249,7 +266,8 @@ repo status 15 s; 5 s at shutdown).
   127.0.2.1:<port> (`/etc/hosts`: `host.kastl.internal`) and connects over vsock port 1002 with
   `PORT <n>`; the daemon (`<vsock socket>_1002`) accepts only listed ports that are neither this VM's
   forwards nor those of other VMs (`state.Roots.OtherVMPorts`: stored SSH ports, override
-  forwards, forwards in the daemon specs of running VMs; checked by `start` and per connection)
+  forwards, forwards in the daemon specs of running VMs, `daemon.Running`: the spec of a stopped
+  VM stays; checked by `start`, before a restart stops the VM and per connection)
   and dials 127.0.0.1, then [::1]. Beyond the 16-byte header (10 s deadline) the daemon
   only pipes bytes; refused and failed connections are logged through `egress.GuestLog`.
 - SSH port: `ssh.port`, or allocated on first use (next free port in 2200–2999 from a hash of the
@@ -327,7 +345,9 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
   repository is emptied with `find -xdev`, never `rm -rf`: mounts inside the repository must stay
   untouched (rm would delete host files through writable mounts). After the confirmation it takes
   the VM lock, fetches and inspects again (guest heads must match `vm/*`) and aborts if anything
-  differs from what was shown.
+  differs from what was shown: the commits, the list of uncommitted files (`git status`) and a
+  fingerprint of their content (`worktreeFingerprintScript`: the tree of `git add -A` into a copy
+  of the index, plus the tree of the index), so a file edited again after it was listed counts.
 - Diverged branches (commits on both sides): `kastl push` also force-pushes every local branch to
   `refs/remotes/host/<branch>` in the VM (`gitsync.HostRefPrefix`; never read back, fetch takes
   `refs/heads/*` only), also when the branch itself is rejected as non-fast-forward. The push
@@ -349,6 +369,10 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
   compose files anywhere …; every file with mode 100755 ("executable" / "becomes executable"); dot
   directories like `.husky` at any depth, the `core.hooksPath` directory, a Containerfile outside
   `.kastl`, and the patterns also below the project folder in a monorepo: `gitsync.SensitivityFor`).
+  The text summary and the review UI take the files and their reasons from the same source
+  (`review.Source.Files`: also symlinks, submodules and binaries). `MergeFastForward` merges only
+  if the branch and the commit that were checked out when the review started still are (another
+  branch may point to the same commit), and only the commits pinned then.
   `merge` opens the review UI when stdin and stdout are terminals (`-i` forces it), the text summary
   with `--plain`, with `-y` or without a terminal (`mergeInteractive`); the UI locks the merge until
   every ⚠ file was viewed: a file is marked seen only after its diff was shown, a ⚠ file only in the
@@ -365,7 +389,10 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
   its fetch), it fetches, also a VM started while the prompt was open, removes
   `<data>/repo-status.json`, stops the VM and compares the heads the daemon saved at the stop (fresh
   read, `AtStop`, set by the daemon only; without one: a warning) with `vm/*`; a commit made after
-  the fetch aborts with the VM stopped and nothing deleted. A stopped VM uses the refs fetched
+  the fetch aborts with the VM stopped and nothing deleted. The branches to save are determined
+  after the stop: if they cannot be listed, the destroy aborts as well (unless the project is in
+  no Git repository any more), and a branch whose commits cannot be compared is saved as it is
+  (`vmOnlyBranches`). A stopped VM uses the refs fetched
   before; the prompt warns about branches its saved status shows as unfetched. Fetches that must
   keep refs pass `--no-prune` (host `fetch.prune` would prune anyway).
 - Git LFS: kastl ships its own `git-lfs-transfer` (`cmd/lfs-transfer`, pure SSH protocol, no
@@ -459,7 +486,9 @@ and emits fsnotify events) on the directory opened below the share root without 
   connected (`Host.Users`, reads `/proc/*/fd`; unbinding a driver in use would hang) it only writes
   the files below and the binding follows with the next boot; otherwise it binds the IOMMU group (no
   bridges) to `vfio-pci` via `driver_override`/`unbind`/`drivers_probe` (`Host.RebindAll`: a group
-  that fails halfway gets back the bindings it had before; devices already at vfio-pci stay), writes
+  that fails halfway gets back the bindings it had before; devices already at vfio-pci stay; so
+  does one whose files below cannot be written, `Host.BindAllThen`, and the files get their
+  previous content), writes
   `gpu.SetupFiles` (udev rule with `driver_override` per address plus access for the group `kvm` to
   `/dev/iommu` and `vfio-dev`, `modules-load.d`, memlock in `limits.d` and the `user@.service`
   drop-in) and chowns the nodes now. The udev rule acts only on the device's own `add` event, but

@@ -160,8 +160,7 @@ func defaultArgs(args []string, terminal bool, commands cliCommand) []string {
 
 // stdoutIsTerminal reports whether stdout is a terminal.
 func stdoutIsTerminal() bool {
-	info, err := os.Stdout.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return isTerminal(os.Stdout)
 }
 
 // Help groups of the commands. grumble sorts them alphabetically by headline.

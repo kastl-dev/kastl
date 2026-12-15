@@ -75,7 +75,10 @@ func (p Paths) WorkspaceUnmounted(workspace string) (string, bool, error) {
 func parseMountPoints(mountinfo []byte) []string {
 	var mounts []string
 	for _, line := range strings.Split(string(mountinfo), "\n") {
-		fields := strings.Fields(line)
+		// Single spaces separate the fields; the kernel escapes space, tab, newline and
+		// backslash in paths, nothing else. strings.Fields would also split at other white
+		// space, e.g. a no-break space in the name of a drive.
+		fields := strings.Split(line, " ")
 		if len(fields) < 5 {
 			continue
 		}

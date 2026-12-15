@@ -187,7 +187,9 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 
 	sv := newSupervisor(logger, reaper, warnings, cgroup)
 	go sv.runSSHD()
-	go restartContainers(logger, reaper, user, env, cgroup)
+	restart := startContainerRestart(func(stopping func() bool) {
+		restartContainers(logger, reaper, user, env, cgroup, stopping)
+	})
 	go runMaintenance(logger, reaper)
 
 	warnings.addAll(serveHostPorts(logger, cfg.HostPorts))
@@ -214,9 +216,15 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 	// Without this, files written shortly before (e.g. podman's layer metadata) were empty
 	// on the next boot.
 	unix.Sync()
-	// Later steps keep their share: sshd, then SIGTERM and SIGKILL to the rest.
+	// Later steps keep their share: sshd, then SIGTERM and SIGKILL to the rest. The start of
+	// the containers at boot may still run (a shutdown right after the boot): it starts no
+	// further ones and is awaited within the time of the stop, so the stop sees what it started.
+	const laterSteps = sshdStopTimeout + processStopTimeout + killWaitTimeout
+	if !restart.settle(budgetWait(time.Now(), deadline, containerStopTimeout, laterSteps)) {
+		logger.Warn("containers are still being started, stopping those that run")
+	}
 	stopContainers(logger, reaper, user, env, cgroup,
-		budgetWait(time.Now(), deadline, containerStopTimeout, sshdStopTimeout+processStopTimeout+killWaitTimeout))
+		budgetWait(time.Now(), deadline, containerStopTimeout, laterSteps))
 	sv.stop(budgetWait(time.Now(), deadline, sshdStopTimeout, processStopTimeout+killWaitTimeout))
 	return deadline, nil
 }

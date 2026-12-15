@@ -139,6 +139,33 @@ func TestHostRouteWatcherEvent(t *testing.T) {
 	assert.Empty(t, routes.warningList())
 }
 
+// Route events that never pause must not postpone the comparison for good.
+func TestHostRouteWatcherContinuousEvents(t *testing.T) {
+	routes := &fakeHostRoutes{}
+	routes.start(t, 200*time.Millisecond, nil) // Events settle after 20 ms without one.
+
+	routes.set("93.184.0.0/16")
+	stop := make(chan struct{})
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-stop:
+				return
+			case routes.events <- netlink.RouteUpdate{}:
+				time.Sleep(2 * time.Millisecond)
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		close(stop)
+		<-stopped
+	})
+	require.Eventually(t, func() bool { return routes.sentCount() == 1 }, 5*time.Second, 10*time.Millisecond,
+		"updated while the events go on")
+}
+
 func TestHostRouteWatcherPollsWithoutEvents(t *testing.T) {
 	routes := &fakeHostRoutes{}
 	routes.start(t, 20*time.Millisecond, errors.New("no netlink"))

@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/kastl-dev/kastl/internal/gitsync"
+	"github.com/kastl-dev/kastl/internal/review"
 )
 
 func TestEmptyRepoScript(t *testing.T) {
@@ -209,4 +210,92 @@ func TestGuestBranchNote(t *testing.T) {
 
 	note = guestBranchNote("x\x1b]52;c;AAAA\x07", []string{"main"}, false)
 	assert.NotContains(t, note, "\x1b", "the branch name comes from the VM")
+}
+
+// The plain merge warns about the same files as the interactive review marks.
+func TestSensitiveFileLines(t *testing.T) {
+	dir := t.TempDir()
+	gitT(t, dir, "init", "-q", "-b", "main")
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("readme\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Makefile"), []byte("all:\n"), 0o644))
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "commit", "-q", "-m", "initial")
+	base := gitT(t, dir, "rev-parse", "HEAD")
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("readme, changed\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "Makefile"), []byte("all:\n\ttrue\n"), 0o644))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tool"), []byte("#!/bin/sh\n"), 0o755))
+	require.NoError(t, os.Symlink("/etc/passwd", filepath.Join(dir, "link\x1b[31m")))
+	gitT(t, dir, "add", ".")
+	gitT(t, dir, "commit", "-q", "-m", "from the VM")
+	head := gitT(t, dir, "rev-parse", "HEAD")
+
+	files, err := review.Source{Dir: dir, Base: base, Head: head}.Files(context.Background(), "")
+	require.NoError(t, err)
+	require.Len(t, files, 4)
+	lines := sensitiveFileLines(files)
+	require.Len(t, lines, 3, "not the README")
+	joined := strings.Join(lines, "\n")
+	assert.Contains(t, joined, "Makefile (executed or evaluated on the host)")
+	assert.Contains(t, joined, "tool (executable)", "not sensitive by its path alone")
+	assert.Contains(t, joined, "(symlink)")
+	assert.NotContains(t, joined, "\x1b", "paths from the VM are neutralized")
+
+	assert.Equal(t, []string{"old → new (symlink)"},
+		sensitiveFileLines([]review.File{{Path: "new", OldPath: "old", Sensitive: []string{"symlink"}}, {Path: "plain"}}))
+}
+
+func TestWorktreeFingerprintScript(t *testing.T) {
+	home := t.TempDir()
+	fingerprint := func() string {
+		t.Helper()
+		cmd := exec.Command("sh", "-c", worktreeFingerprintScript("src/repo"))
+		cmd.Dir = home
+		cmd.Env = append(os.Environ(), "HOME="+home)
+		out, err := cmd.Output()
+		require.NoError(t, err)
+		return strings.TrimSpace(string(out))
+	}
+	assert.Empty(t, fingerprint(), "no repository")
+
+	repo := filepath.Join(home, "src", "repo")
+	require.NoError(t, os.MkdirAll(repo, 0o755))
+	gitT(t, repo, "init", "-q", "-b", "main")
+	assert.NotContains(t, fingerprint(), "unknown", "a repository without commits or index")
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(repo, name), []byte(content), 0o644))
+	}
+	write("main.go", "package main\n")
+	write(".gitignore", "ignored\n")
+	gitT(t, repo, "add", ".")
+	gitT(t, repo, "commit", "-q", "-m", "initial")
+	clean := fingerprint()
+	assert.Regexp(t, `^[0-9a-f]{40,} [0-9a-f]{40,}$`, clean)
+	assert.Equal(t, clean, fingerprint(), "stable")
+	status := gitT(t, repo, "status", "--porcelain")
+	assert.Empty(t, status, "the index of the repository is untouched")
+
+	// The case the list of uncommitted files misses: a modified file is edited again.
+	write("main.go", "package main\n\n// first edit\n")
+	first := fingerprint()
+	assert.NotEqual(t, clean, first)
+	status = gitT(t, repo, "status", "--porcelain")
+	write("main.go", "package main\n\n// second edit\n")
+	assert.Equal(t, status, gitT(t, repo, "status", "--porcelain"), "the same list of files")
+	second := fingerprint()
+	assert.NotEqual(t, first, second)
+
+	// Untracked files count with their content, ignored ones do not, staging does.
+	write("new.txt", "a\n")
+	untracked := fingerprint()
+	assert.NotEqual(t, second, untracked)
+	write("new.txt", "b\n")
+	assert.NotEqual(t, untracked, fingerprint())
+	before := fingerprint()
+	write("ignored", "x\n")
+	assert.Equal(t, before, fingerprint())
+	gitT(t, repo, "add", "main.go")
+	assert.NotEqual(t, before, fingerprint(), "the same files, but staged")
+	assert.Equal(t, "M  main.go\n?? new.txt", gitT(t, repo, "status", "--porcelain"), "nothing else was staged by the check")
 }

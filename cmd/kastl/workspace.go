@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/desertbit/grumble"
+	"golang.org/x/sys/unix"
 
 	"github.com/kastl-dev/kastl/internal/config"
 	"github.com/kastl-dev/kastl/internal/daemon"
@@ -505,8 +506,14 @@ func (g sshGuest) Run(ctx context.Context, script string) (string, error) {
 
 // stdinIsTerminal reports whether stdin is a terminal.
 func stdinIsTerminal() bool {
-	info, err := os.Stdin.Stat()
-	return err == nil && info.Mode()&os.ModeCharDevice != 0
+	return isTerminal(os.Stdin)
+}
+
+// isTerminal reports whether file is a terminal. Being a character device is not enough:
+// /dev/null is one too, and nobody answers a question asked there.
+func isTerminal(file *os.File) bool {
+	_, err := unix.IoctlGetTermios(int(file.Fd()), unix.TCGETS)
+	return err == nil
 }
 
 // runSanitized runs cmd with its stdout and stderr passed through termsafe to stdout and

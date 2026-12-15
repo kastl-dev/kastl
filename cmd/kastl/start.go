@@ -735,21 +735,15 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egress
 	for _, port := range w.Cfg.Network.ForwardPorts {
 		spec.Forwards = append(spec.Forwards, daemon.Forward{HostPort: port, GuestPort: port})
 	}
-	for _, port := range w.Cfg.Network.HostPorts {
-		if slices.ContainsFunc(spec.Forwards, func(fwd daemon.Forward) bool { return fwd.HostPort == port }) {
-			return fmt.Errorf("network.hostPorts %d: kastl forwards this port into the VM itself", port)
-		}
+	forwarded := make([]int, 0, len(spec.Forwards))
+	for _, forward := range spec.Forwards {
+		forwarded = append(forwarded, forward.HostPort)
+	}
+	err = w.requireHostPortsOutside(forwarded)
+	if err != nil {
+		return err
 	}
 	if len(w.Cfg.Network.HostPorts) > 0 {
-		others, err := w.Roots.OtherVMPorts(w.ID)
-		if err != nil {
-			return fmt.Errorf("network.hostPorts: find the ports of other VMs: %w", err)
-		}
-		for _, port := range w.Cfg.Network.HostPorts {
-			if others[port] {
-				return fmt.Errorf("network.hostPorts %d: an SSH or forwarded port of another kastl VM", port)
-			}
-		}
 		spec.StateRoots = w.Roots // The daemon checks again per connection.
 	}
 	spec.HostPorts = w.Cfg.Network.HostPorts
@@ -1100,10 +1094,35 @@ func (w *workspace) stopStartingDaemon() error {
 	}
 }
 
+// requireHostPortsOutside checks that no port of network.hostPorts leads into a kastl VM:
+// neither into this one (forwarded: the host ports kastl forwards into it) nor into another
+// (its SSH and forwarded ports).
+func (w *workspace) requireHostPortsOutside(forwarded []int) error {
+	if len(w.Cfg.Network.HostPorts) == 0 {
+		return nil
+	}
+	for _, port := range w.Cfg.Network.HostPorts {
+		if slices.Contains(forwarded, port) {
+			return fmt.Errorf("network.hostPorts %d: kastl forwards this port into the VM itself", port)
+		}
+	}
+	others, err := w.Roots.OtherVMPorts(w.ID, daemon.Running)
+	if err != nil {
+		return fmt.Errorf("network.hostPorts: find the ports of other VMs: %w", err)
+	}
+	for _, port := range w.Cfg.Network.HostPorts {
+		if others[port] {
+			return fmt.Errorf("network.hostPorts %d: an SSH or forwarded port of another kastl VM", port)
+		}
+	}
+	return nil
+}
+
 // preflightRestart does what can fail in the start of a restart while the VM still runs:
 // requirements, the rebuild (the root disk is replaced atomically, the running VM keeps the
-// old one), kernel, memory, the VMM binary, GPU kernel and bundle and mount sources. Ports
-// cannot be checked: the running VM holds them.
+// old one), the agent level of the root disk, kernel, memory, the VMM binary, GPU kernel
+// and bundle, mount sources and network.hostPorts. Whether ports are free cannot be
+// checked: the running VM holds them.
 func (w *workspace) preflightRestart(ctx context.Context, opts startOptions) error {
 	err := w.requireCopyableRepo(ctx)
 	if err != nil {
@@ -1126,6 +1145,21 @@ func (w *workspace) preflightRestart(ctx context.Context, opts startOptions) err
 		if err != nil {
 			return err
 		}
+	}
+	// After the rebuild: an old root disk only needs one ('kastl restart --rebuild').
+	info, err := w.imageInfo()
+	if err != nil {
+		return err
+	}
+	err = requireAgentLevel(info, neededAgentLevel(w.Cfg))
+	if err != nil {
+		return err
+	}
+	// The SSH port is not known here (start may replace a busy one, never by a host port
+	// that is in use); startDaemon checks again with it.
+	err = w.requireHostPortsOutside(w.Cfg.Network.ForwardPorts)
+	if err != nil {
+		return err
 	}
 	configuredKernel, err := w.Cfg.KernelPath(w.Dir)
 	if err != nil {

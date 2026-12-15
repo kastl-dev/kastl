@@ -35,6 +35,7 @@ func TestRewrite(t *testing.T) {
 		"architecture.md":                         "/docs/architecture/",
 		"architecture.md#vendoring-and-embedding": "/docs/architecture/#vendoring-and-embedding",
 		"../.kastl/config.sample.yaml":            "/docs/config/",
+		"../.kastl/override.sample.yaml":          "/docs/override/",
 		"/docs/guide.md#local-override":           "/docs/guide/#local-override",
 		"../README.md":                            "https://github.com/kastl-dev/kastl/blob/master/README.md",
 		"../CLAUDE.md#security-model":             "https://github.com/kastl-dev/kastl/blob/master/CLAUDE.md#security-model",
@@ -59,7 +60,7 @@ func TestBuild(t *testing.T) {
 	require.NoError(t, Check(cfg.OutDir))
 
 	for _, f := range []string{"index.html", "404.html", "docs/index.html", "docs/guide/index.html",
-		"docs/config/index.html", "docs/architecture/index.html", "chroma.css", "sitemap.xml",
+		"docs/config/index.html", "docs/override/index.html", "docs/architecture/index.html", "chroma.css", "sitemap.xml",
 		"robots.txt", "CNAME", "favicon.svg", "kastl-lockup-slogan-color.svg",
 		"kastl-lockup-slogan-color-on-dark.svg"} {
 		assert.FileExists(t, filepath.Join(cfg.OutDir, f))
@@ -70,6 +71,16 @@ func TestBuild(t *testing.T) {
 	assert.Contains(t, string(guide), "<title>kastl user guide – kastl</title>")
 	assert.Contains(t, string(guide), `<li class="toc-l2"><a href="#local-override">Local override</a></li>`)
 	assert.Contains(t, string(guide), `class="chroma"`)
+	// The first doc links only forward, the last only back.
+	assert.Contains(t, string(guide), `href="/docs/config/" rel="next"`)
+	assert.NotContains(t, string(guide), `rel="prev"`)
+	architecture, err := os.ReadFile(filepath.Join(cfg.OutDir, "docs", "architecture", "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(architecture), `href="/docs/override/" rel="prev"`)
+	assert.NotContains(t, string(architecture), `rel="next"`)
+	override, err := os.ReadFile(filepath.Join(cfg.OutDir, "docs", "override", "index.html"))
+	require.NoError(t, err)
+	assert.Contains(t, string(override), "<title>Local override reference – kastl</title>")
 
 	// The install instructions show the key of release-signers.
 	signers, err := os.ReadFile(filepath.Join(cfg.RepoDir, releaseSignersPath))

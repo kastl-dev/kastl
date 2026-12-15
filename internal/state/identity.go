@@ -290,3 +290,36 @@ func PortFree(port int) bool {
 	_ = ln.Close() // Only probing.
 	return true
 }
+
+// OtherVMPorts returns the host ports kastl's VMs other than id use: their reserved ports
+// (reservedPorts) and the forwards in the daemon specs of running ones, which include the
+// forwarded ports of their repository configs. network.hostPorts must not lead into another
+// VM.
+func (r Roots) OtherVMPorts(id string) (map[int]bool, error) {
+	taken, err := r.reservedPorts(id)
+	if err != nil {
+		return nil, err
+	}
+	names, err := r.Names()
+	if err != nil {
+		return nil, err
+	}
+	for _, other := range names {
+		if other == id {
+			continue
+		}
+		var spec struct {
+			Forwards []struct {
+				HostPort int `json:"hostPort"`
+			} `json:"forwards"`
+		}
+		err := ReadJSON(r.Paths(other).DaemonSpec(), &spec)
+		if err != nil {
+			continue // Not started (no spec) or unreadable: its reserved ports still count.
+		}
+		for _, forward := range spec.Forwards {
+			taken[forward.HostPort] = true
+		}
+	}
+	return taken, nil
+}

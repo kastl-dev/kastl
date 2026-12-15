@@ -19,6 +19,7 @@ tasks:
       - go.sum
       - ../docs/**/*
       - ../.kastl/config.sample.yaml
+      - ../.kastl/override.sample.yaml
       - ../release-signers
     generates:
       - build/site/index.html

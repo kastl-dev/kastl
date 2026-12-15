@@ -66,6 +66,9 @@ type Config struct {
 	Run     Run               `yaml:"run"`
 	// Mounts share workspace subdirectories into the VM via virtiofs.
 	Mounts []Mount `yaml:"mounts"`
+	// Credentials are secrets of the host the VM uses through the egress proxy without
+	// seeing them, sorted by name (local override only, see Credential).
+	Credentials []Credential `yaml:"-"`
 }
 
 // Run configures commands executed inside the VM, in the repository directory.
@@ -117,8 +120,16 @@ type SSH struct {
 
 // Network configures guest networking.
 type Network struct {
-	// Internet enables outbound network access. Defaults to true.
-	Internet *bool `yaml:"internet"`
+	// Internet enables outbound network access (default true), or restricts it to a list of
+	// host patterns.
+	Internet *Internet `yaml:"internet"`
+	// InternetHosts are the host lists that restrict the internet: the one of the
+	// repository config and the one of the local override. A host must match every list
+	// (filled by Parse and Override.Apply). Empty: the whole internet.
+	InternetHosts [][]string `yaml:"-"`
+	// HostPorts are ports on the host's loopback the VM reaches at host.kastl.internal
+	// (local override only).
+	HostPorts Ports `yaml:"-"`
 	// ForwardPorts are guest ports made available on 127.0.0.1 of the host (entries are
 	// ports or inclusive ranges like "3000-3010", expanded).
 	ForwardPorts Ports `yaml:"forwardPorts"`
@@ -136,7 +147,7 @@ type Network struct {
 
 // InternetEnabled reports whether outbound network access is enabled.
 func (n Network) InternetEnabled() bool {
-	return n.Internet == nil || *n.Internet
+	return n.Internet == nil || n.Internet.Enabled
 }
 
 // Load reads and parses the config of the workspace.
@@ -177,6 +188,9 @@ func Parse(data []byte) (*Config, error) {
 	}
 	// Validated above, so parsing succeeds.
 	cfg.Network.AllowPrivate, cfg.Network.AllowHosts, _ = parseAllowPrivate(cfg.Network.Allow)
+	if cfg.Network.Internet != nil && cfg.Network.Internet.Hosts != nil {
+		cfg.Network.InternetHosts = [][]string{slices.Clone(cfg.Network.Internet.Hosts)}
+	}
 	return &cfg, nil
 }
 
@@ -275,6 +289,10 @@ func (c *Config) validate() error {
 	}
 
 	_, _, err = parseAllowPrivate(c.Network.Allow)
+	if err != nil {
+		return err
+	}
+	err = validateInternet("network.internet", c.Network.Internet)
 	if err != nil {
 		return err
 	}

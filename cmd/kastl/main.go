@@ -16,6 +16,7 @@ import (
 	"github.com/desertbit/grumble"
 
 	"github.com/kastl-dev/kastl/internal/daemon"
+	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/netfilter"
 	"github.com/kastl-dev/kastl/internal/sshcfg"
 	"github.com/kastl-dev/kastl/internal/termsafe"
@@ -39,6 +40,15 @@ func main() {
 			os.Exit(1)
 		}
 		os.Exit(code)
+	}
+	if len(os.Args) == 3 && os.Args[1] == egress.Arg {
+		// Started by the passt sandbox in its network namespace instead of passt (proxy mode).
+		err := egress.Run(os.Args[2])
+		if err != nil {
+			slog.Error("egress proxy failed", "err", err)
+			os.Exit(1)
+		}
+		return
 	}
 	// Hidden commands run over SSH by kastl on another computer (see remote.go).
 	if len(os.Args) == 5 && os.Args[1] == sshcfg.ProxyArg {

@@ -64,6 +64,12 @@ RUN apk add --no-cache openssh-server git git-lfs busybox-extras sudo \
 RUN apk add --no-cache openssh-server git podman \
     && adduser -D -u 1000 -s /bin/sh dev
 `
+	// egressBase adds curl, the CA store and podman (egress proxy test).
+	egressBase           = "localhost/e2e-base-egress:cached"
+	egressBaseDefinition = `FROM ` + baseImage + `
+RUN apk add --no-cache openssh-server git curl ca-certificates podman \
+    && adduser -D -u 1000 -s /bin/sh dev
+`
 	// debugfsImage runs debugfs on the host to damage disk images (fsck test).
 	debugfsImage      = "localhost/e2e-debugfs:cached"
 	debugfsDefinition = `FROM ` + baseImage + `
@@ -92,6 +98,7 @@ func baseImages() map[string]string {
 	return map[string]string{
 		minimalBase:  minimalBaseDefinition,
 		podmanBase:   podmanBaseDefinition,
+		egressBase:   egressBaseDefinition,
 		debugfsImage: debugfsDefinition,
 	}
 }

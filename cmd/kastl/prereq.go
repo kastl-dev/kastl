@@ -59,9 +59,13 @@ func (w *workspace) startRequirements() []requirement {
 
 	if w.Cfg.Network.InternetEnabled() {
 		// The options of vmnet.PasstArgs and the pasta namespace that older releases lack.
+		// The egress proxy (proxy mode) replaces passt; pasta connects it to the host.
 		hint := "install a recent passt (includes pasta), or set network.internet: false"
+		if !w.Cfg.ProxyMode() {
+			reqs = append(reqs,
+				optionsRequirement("passt", []string{"--vhost-user", "--dns-host", "--dns-forward", "--no-map-gw"}, hint))
+		}
 		reqs = append(reqs,
-			optionsRequirement("passt", []string{"--vhost-user", "--dns-host", "--dns-forward", "--no-map-gw"}, hint),
 			optionsRequirement("pasta", []string{"--config-net", "--dns-forward", "--no-map-gw", "--tcp-ns"}, hint))
 	}
 	if len(w.Cfg.Mounts) > 0 {

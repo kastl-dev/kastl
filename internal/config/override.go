@@ -33,6 +33,9 @@ type Override struct {
 	// Mounts are added to the mounts of the repository config. Their sources are absolute
 	// host directories (or start with ~/) and may lie outside the project (Mount.Host).
 	Mounts []Mount `yaml:"mounts"`
+	// Credentials are secrets of the host the VM uses without seeing them (see Credential),
+	// by name. Host-only: a commit must never decide where a secret is sent.
+	Credentials map[string]Credential `yaml:"credentials"`
 }
 
 // OverrideVM holds the overridable VM resources. Zero values keep the repository setting.
@@ -62,6 +65,13 @@ type OverrideNetwork struct {
 	// the host): IP addresses, CIDR prefixes or host names (resolved on the host at start,
 	// e.g. an internal server behind a VPN).
 	AllowPrivate []string `yaml:"allowPrivate"`
+	// Internet restricts the internet further: false turns it off, a list of host patterns
+	// allows only hosts that are also allowed by the list of the repository config (if
+	// any). true changes nothing.
+	Internet *Internet `yaml:"internet"`
+	// HostPorts are ports on the host's loopback the VM reaches at host.kastl.internal,
+	// e.g. a local LLM server (ports or inclusive ranges).
+	HostPorts Ports `yaml:"hostPorts"`
 }
 
 // parseAllowPrivate parses network.allowPrivate into prefixes and host names. Entries are
@@ -384,6 +394,49 @@ func ParseOverride(data []byte) (*Override, error) {
 	if err != nil {
 		return nil, err
 	}
+	err = validateInternet("network.internet", o.Network.Internet)
+	if err != nil {
+		return nil, err
+	}
+	err = validateHostPorts(o.Network.HostPorts)
+	if err != nil {
+		return nil, err
+	}
+	if len(o.Credentials) > MaxCredentials {
+		return nil, fmt.Errorf("credentials: more than %d", MaxCredentials)
+	}
+	envOwner := map[string]string{}
+	login := "" // the credential with the subscription login, if any
+	for _, name := range slices.Sorted(maps.Keys(o.Credentials)) {
+		credential := o.Credentials[name]
+		credential.Name = name
+		credential.File, err = expandHome(credential.File)
+		if err != nil {
+			return nil, fmt.Errorf("credentials.%s.file: %w", name, err)
+		}
+		resolved := credential.Resolved()
+		err = validateCredential(resolved)
+		if err != nil {
+			return nil, err
+		}
+		if resolved.Login() {
+			// One subscription login per VM: logins share the placeholders and the guest
+			// holds one ~/.claude/.credentials.json.
+			if login != "" {
+				return nil, fmt.Errorf("credentials.%s: only one credential may use service %s (credentials.%s does)",
+					name, ServiceClaude, login)
+			}
+			login = name
+		}
+		for _, env := range resolved.Env {
+			other, taken := envOwner[env]
+			if taken {
+				return nil, fmt.Errorf("credentials.%s.env: %s is set by credentials.%s too", name, env, other)
+			}
+			envOwner[env] = name
+		}
+		o.Credentials[name] = credential
+	}
 
 	for i := range o.Mounts {
 		o.Mounts[i].Host = true
@@ -463,6 +516,33 @@ func (o *Override) Apply(cfg *Config) (*Config, error) {
 	}
 	maps.Copy(out.Env, o.Env)
 
+	out.Network.InternetHosts = slices.Clone(cfg.Network.InternetHosts)
+	if o.Network.Internet != nil {
+		switch {
+		case !o.Network.Internet.Enabled:
+			out.Network.Internet = &Internet{}
+		case o.Network.Internet.Hosts != nil:
+			out.Network.InternetHosts = append(out.Network.InternetHosts, slices.Clone(o.Network.Internet.Hosts))
+		}
+	}
+	out.Network.HostPorts = slices.Clone(o.Network.HostPorts)
+	out.Credentials = nil
+	for _, name := range slices.Sorted(maps.Keys(o.Credentials)) {
+		credential := o.Credentials[name]
+		credential.Name = name
+		out.Credentials = append(out.Credentials, credential.Resolved())
+	}
+	for _, credential := range out.Credentials {
+		for _, env := range credential.Env {
+			// Only the override's own env: a value from the repo config (untrusted, a commit
+			// could add it) must not block the override; the placeholder wins over it.
+			_, set := o.Env[env]
+			if set {
+				return nil, fmt.Errorf("credentials.%s.env: %s is also set in env of the override; remove it there", credential.Name, env)
+			}
+		}
+	}
+
 	err = out.validate()
 	if err != nil {
 		return nil, untrusted(err) // The repository part of the config is untrusted.
@@ -497,6 +577,20 @@ func (o *Override) Summary() []string {
 	}
 	if len(o.Network.AllowPrivate) > 0 {
 		parts = append(parts, "+allowPrivate "+strings.Join(o.Network.AllowPrivate, ", "))
+	}
+	if o.Network.Internet != nil {
+		switch {
+		case !o.Network.Internet.Enabled:
+			parts = append(parts, "internet off")
+		case o.Network.Internet.Hosts != nil:
+			parts = append(parts, "internet only "+strings.Join(o.Network.Internet.Hosts, ", "))
+		}
+	}
+	if len(o.Network.HostPorts) > 0 {
+		parts = append(parts, "hostPorts "+FormatPorts(o.Network.HostPorts))
+	}
+	if len(o.Credentials) > 0 {
+		parts = append(parts, "credentials "+strings.Join(slices.Sorted(maps.Keys(o.Credentials)), ", "))
 	}
 	if len(o.Env) > 0 {
 		parts = append(parts, "+env "+strings.Join(slices.Sorted(maps.Keys(o.Env)), ", "))
@@ -536,6 +630,7 @@ func LoadEffective(workspaceDir, vmID string) (*Config, *Override, string, error
 // OverrideTemplate is written by 'kastl config edit' when a VM has no override yet.
 const OverrideTemplate = `# Local settings of this VM. They take precedence over .kastl/config.yaml of the project
 # and are never part of the repository. Remove the leading '#' to activate a setting.
+# All options with explanations: https://kastl.dev/docs/override/
 
 #vm:
 #  cpus: 8
@@ -548,10 +643,36 @@ const OverrideTemplate = `# Local settings of this VM. They take precedence over
 #  port: 2299
 
 #network:
+#  internet: [github.com, "*.githubusercontent.com"] # only these hosts (false: no internet);
+#                         # with a project list too, a host must be on both
 #  forwardPorts: [3000, "9000-9010"]   # in addition to the project's ports (ranges inclusive)
+#  hostPorts: [11434]     # ports on this computer's 127.0.0.1 the VM reaches at host.kastl.internal
 #  allowPrivate:          # in addition to the project's: blocked destinations the VM may reach
 #    - git.example.internal # host name (resolved on the host at start), IP address or
 #    - 192.168.1.0/24       # CIDR prefix
+
+#credentials:             # secrets the VM uses without ever holding them: it gets a placeholder,
+#                         # kastl puts the secret into requests to the hosts on the way out
+#  claude:
+#    service: claude      # your Claude subscription: log in once with /login in claude
+#  github:
+#    service: github      # GH_TOKEN/GITHUB_TOKEN for gh, git and the API; default: gh auth token
+#  openai:
+#    service: openai      # OPENAI_API_KEY
+#    command: [pass, show, openai] # any command printing the secret (no shell), or
+#    # file: ~/.config/openai-key  # a file holding it
+#  gitea:
+#    service: gitea       # GITEA_TOKEN + GITEA_INSTANCE_URL (tea), podman/docker login
+#    hosts: [git.example.com]
+#    file: ~/.secrets/gitea-token
+#    # registry: false    # no podman/docker login (any credential: registry: true)
+#    # username: me       # user name of registry logins (default kastl)
+#  internal-api:          # any other service
+#    hosts: [api.example.com]
+#    env: [EXAMPLE_TOKEN]
+#    headers: [Private-Token] # besides Authorization and X-Api-Key
+#    file: ~/.secrets/example
+#    refresh: 10m         # read again this often (default: command 1h, file 1m)
 
 #env:
 #  GOMAXPROCS: "8"       # merged with the project's env, these values win

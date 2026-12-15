@@ -3,7 +3,8 @@
 # shown here are the defaults unless noted otherwise.
 #
 # Machine-specific settings (e.g. more CPUs) belong into the local override instead:
-# 'kastl config edit' (~/.config/kastl/vms/<vm-id>.yaml, never part of the repository).
+# 'kastl config edit' (~/.config/kastl/vms/<vm-id>.yaml, never part of the repository; all its
+# options, including credentials and host ports, are in override.sample.yaml).
 #
 # Security note: this file is part of the repository, which is synced back from the VM.
 # It is therefore untrusted. kastl never runs host commands from it, never substitutes host
@@ -58,11 +59,21 @@ ssh:
   user: dev
 
 network:
-  # Outbound internet access via passt. Private destinations (LAN, VPNs such as NetBird,
-  # link-local, loopback, routes of the host that do not lead to the internet) stay blocked
-  # unless listed in allowPrivate. false: the VM has no network device at all
-  # (SSH and forwarded ports still work, they use vsock).
+  # Outbound internet access. Private destinations (LAN, VPNs such as NetBird, link-local,
+  # loopback, routes of the host that do not lead to the internet) stay blocked unless
+  # listed in allowPrivate.
+  #   true:   the internet through passt.
+  #   [list]: only these hosts ("*.example.com" for subdomains), through kastl's egress
+  #           proxy: DNS knows only them, TLS and HTTP pass by host name, nothing else
+  #           passes. A list in the local override narrows this one further.
+  #   false:  the VM has no network device at all.
+  # SSH and forwarded ports work in every case, they use vsock. Credentials (tokens the VM
+  # uses without holding them) and host ports are set in the local override only.
   internet: true
+  # internet:
+  #   - github.com
+  #   - "*.githubusercontent.com"
+  #   - registry.npmjs.org
   # Guest TCP ports made available on 127.0.0.1 of the host (same port number): ports or
   # inclusive ranges, at most 1024 ports in all. Default: none.
   forwardPorts:

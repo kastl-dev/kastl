@@ -15,6 +15,7 @@ import (
 
 	"github.com/kastl-dev/kastl/internal/config"
 	"github.com/kastl-dev/kastl/internal/daemon"
+	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/inventory"
 	"github.com/kastl-dev/kastl/internal/sshcfg"
 	"github.com/kastl-dev/kastl/internal/state"
@@ -109,14 +110,31 @@ func (w *workspace) status() error {
 
 	// What the running VM was started with; config changes are listed under Pending.
 	internet := internetSummary(w.Cfg.Network)
+	credentials, hostPorts := configCredentials(w.Cfg), w.Cfg.Network.HostPorts
 	var spec daemon.Spec
 	specErr := state.ReadJSON(w.Paths.DaemonSpec(), &spec)
 	if specErr == nil {
 		internet = runningInternetSummary(spec)
+		credentials, hostPorts = nil, spec.HostPorts
+		if spec.Egress != nil {
+			credentials = spec.Egress.Credentials
+		}
 	}
 	fmt.Printf("Internet:  %s\n", internet)
 	for _, line := range allowHostLines(res.AllowHosts) {
 		fmt.Printf("Allowed:   %s\n", line)
+	}
+	var proxyStatus *egress.Status
+	if specErr == nil && spec.Egress != nil {
+		status, err := egress.ReadStatus(w.Paths.EgressStatusFile())
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		} else {
+			proxyStatus = &status
+		}
+	}
+	for _, line := range egressStatusLines(credentials, hostPorts, proxyStatus, time.Now()) {
+		fmt.Println(line)
 	}
 	port, err := w.sshPort()
 	if err != nil {
@@ -161,10 +179,15 @@ func (w *workspace) status() error {
 }
 
 // internetSummary describes the outbound network access of the config, e.g. "enabled
-// (private networks blocked except 100.64.12.34/32, git.intern)".
+// (private networks blocked except 100.64.12.34/32, git.intern)" or "only github.com,
+// *.npmjs.org (private networks blocked)".
 func internetSummary(network config.Network) string {
 	if !network.InternetEnabled() {
 		return "disabled"
+	}
+	access := "enabled"
+	if len(network.InternetHosts) > 0 {
+		access = "only " + termsafe.Line(hostListSummary(network.InternetHosts)) // Validated, but from the VM.
 	}
 	allowed := make([]string, 0, len(network.AllowPrivate)+len(network.AllowHosts))
 	for _, prefix := range network.AllowPrivate {
@@ -172,21 +195,39 @@ func internetSummary(network config.Network) string {
 	}
 	allowed = append(allowed, network.AllowHosts...)
 	if len(allowed) == 0 {
-		return "enabled (private networks blocked)"
+		return access + " (private networks blocked)"
 	}
-	return "enabled (private networks blocked except " + strings.Join(allowed, ", ") + ")"
+	return access + " (private networks blocked except " + strings.Join(allowed, ", ") + ")"
+}
+
+// maxListedHosts bounds the hosts internetSummary names.
+const maxListedHosts = 6
+
+// hostListSummary names the hosts of the lists of network.internet (a host must be on each).
+func hostListSummary(lists [][]string) string {
+	if len(lists) > 1 {
+		return "hosts on both the repository's and the override's list"
+	}
+	hosts := lists[0]
+	if len(hosts) <= maxListedHosts {
+		return strings.Join(hosts, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(hosts[:maxListedHosts], ", "), len(hosts)-maxListedHosts)
 }
 
 // runningInternetSummary describes the outbound network access of the running VM started
 // with spec, like internetSummary: the exceptions it was started with, not those of the
 // config, which apply only after a restart (see "Pending").
 func runningInternetSummary(spec daemon.Spec) string {
-	enabled := spec.VM.PasstSocket != ""
-	return internetSummary(config.Network{
-		Internet:     &enabled,
+	network := config.Network{
+		Internet:     &config.Internet{Enabled: spec.VM.PasstSocket != "" || spec.Egress != nil},
 		AllowPrivate: spec.AllowPrivate,
 		AllowHosts:   slices.Sorted(maps.Keys(spec.AllowHosts)),
-	})
+	}
+	if spec.Egress != nil {
+		network.InternetHosts = spec.Egress.Hosts
+	}
+	return internetSummary(network)
 }
 
 // allowHostLines describes the host names of network.allowPrivate of a running VM with the

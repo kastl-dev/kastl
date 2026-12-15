@@ -34,8 +34,7 @@ func TestStartRequirementsDependOnConfig(t *testing.T) {
 		return out
 	}
 
-	offline := false
-	minimal := &workspace{Cfg: &config.Config{Network: config.Network{Internet: &offline}}}
+	minimal := &workspace{Cfg: &config.Config{Network: config.Network{Internet: &config.Internet{}}}}
 	got := names(minimal.startRequirements())
 	assert.Contains(t, got, "podman")
 	assert.Contains(t, got, "/dev/kvm")

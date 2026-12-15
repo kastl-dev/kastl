@@ -89,6 +89,8 @@ func renderDoc(cfg Config, d Doc) (*Page, error) {
 				p.TOC = append(p.TOC, Heading{Level: n.Level, ID: string(idb), Text: t})
 			}
 			return ast.WalkSkipChildren, nil
+		case *ast.Blockquote:
+			return ast.WalkSkipChildren, nil // callouts and quotes do not describe the page
 		case *ast.Paragraph:
 			if p.Description == "" {
 				p.Description = summarize(nodeText(n, src), 160)
@@ -103,14 +105,12 @@ func renderDoc(cfg Config, d Doc) (*Page, error) {
 	return p, nil
 }
 
-// yamlDoc wraps the sample configuration into a Markdown page.
+// yamlDoc wraps a sample file into a Markdown page headed by the doc's title and intro.
 func yamlDoc(cfg Config, d Doc, src []byte) []byte {
 	var b bytes.Buffer
-	b.WriteString("# Configuration reference\n\n")
-	fmt.Fprintf(&b, "Every option of `.kastl/config.yaml`, as in [`%s`](%s/blob/%s/%s) of the kastl repository. ",
-		d.RepoPath, cfg.RepoURL, cfg.RepoBranch, d.RepoPath)
-	b.WriteString("Only `name` is required. Settings only the host may make belong into the ")
-	b.WriteString("[local override](/docs/guide.md#local-override).\n\n")
+	fmt.Fprintf(&b, "# %s\n\n", d.Title)
+	source := fmt.Sprintf("[`%s`](%s/blob/%s/%s)", d.RepoPath, cfg.RepoURL, cfg.RepoBranch, d.RepoPath)
+	fmt.Fprintf(&b, d.Intro+"\n\n", source)
 	b.WriteString("```yaml\n")
 	b.Write(bytes.TrimRight(src, "\n"))
 	b.WriteString("\n```\n")
@@ -128,6 +128,7 @@ type docTransformer struct {
 
 func (t *docTransformer) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
 	var headings []*ast.Heading
+	var quotes []*ast.Blockquote
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
 			return ast.WalkContinue, nil
@@ -139,9 +140,15 @@ func (t *docTransformer) Transform(doc *ast.Document, reader text.Reader, _ pars
 			n.Destination = []byte(t.rewriteRaw(string(n.Destination)))
 		case *ast.Heading:
 			headings = append(headings, n)
+		case *ast.Blockquote:
+			quotes = append(quotes, n)
 		}
 		return ast.WalkContinue, nil
 	})
+	// Changed after the walk: makeCallout removes and inserts nodes.
+	for _, q := range quotes {
+		makeCallout(q, reader.Source())
+	}
 	for _, h := range headings {
 		id, ok := h.AttributeString("id")
 		idb, _ := id.([]byte)

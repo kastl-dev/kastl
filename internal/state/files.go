@@ -26,6 +26,9 @@ type ImageInfo struct {
 	// HomeHash is a content hash of the image's /home ("none" without one). The data disk is
 	// initialized from it once; see HomeHashFile.
 	HomeHash string `json:"homeHash"`
+	// AgentLevel is seed.AgentLevel of the kastl that built the root disk (0: built before
+	// levels were recorded).
+	AgentLevel int `json:"agentLevel,omitempty"`
 }
 
 // HomeHashFile returns the file recording ImageInfo.HomeHash of the image the data disk

@@ -65,7 +65,7 @@ func TestPages(t *testing.T) {
 	err := chromedp.Do(browserCtx, chromedp.Navigate("about:blank"))
 	require.NoError(t, err, "start %s", bin)
 
-	pages := []string{"/", "/docs/", "/docs/guide/", "/docs/config/", "/docs/architecture/", notFoundPath}
+	pages := []string{"/", "/docs/", "/docs/guide/", "/docs/config/", "/docs/override/", "/docs/architecture/", notFoundPath}
 	viewports := []struct {
 		name          string
 		width, height int64

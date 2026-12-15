@@ -1,0 +1,106 @@
+# Sample local override with all available options.
+# The local override holds settings of one VM on this computer: 'kastl config edit' creates
+# it (from a commented template) at ~/.config/kastl/vms/<vm-id>.yaml and opens it. It is never
+# part of the repository, so neither the VM nor a commit can change it; that is why
+# credentials, host ports and host directories outside the project can only be set here.
+# Every setting is optional: unset values keep those of .kastl/config.yaml (see
+# config.sample.yaml). Changes apply on the next 'kastl restart'.
+
+vm:
+  # Resources on this computer, instead of the project's.
+  cpus: 8
+  memory: 16G
+  rootDisk: 40G
+  # Grows the data disk (/home) on the next start; it never shrinks.
+  dataDisk: 100G
+  # NVIDIA GPUs passed through for vm.gpu of the project, by PCI address (see
+  # 'kastl gpu list'). Default: a free GPU set up by 'sudo kastl gpu setup', picked at
+  # every start.
+  gpus: ["01:00.0"]
+
+ssh:
+  # Fixed SSH port of this VM on 127.0.0.1. Default: the project's, else allocated.
+  port: 2299
+
+network:
+  # Narrows the project's setting, never widens it:
+  #   false:  no internet, whatever the project says.
+  #   [list]: only these hosts ("*.example.com" for subdomains). With a list in the project
+  #           too, a host must be on both. The hosts of the credentials below are always
+  #           reachable and need not be listed.
+  #   true:   the project's setting (default).
+  internet:
+    - github.com
+    - "*.githubusercontent.com"
+    - proxy.golang.org
+  # Guest ports on 127.0.0.1 of this computer, in addition to the project's.
+  forwardPorts: [3000, "9000-9010"]
+  # Ports on this computer's 127.0.0.1 the VM reaches at host.kastl.internal, e.g. a local
+  # LLM server; also without internet. Never the SSH or forwarded ports of a kastl VM.
+  # A port that leads to a proxy lets the VM past the host list. Default: none.
+  hostPorts: [11434]
+  # Blocked destinations the VM may reach anyway, in addition to the project's: host names
+  # (resolved at every start), IP addresses or CIDR prefixes (at most /8, IPv6 /16).
+  allowPrivate:
+    - git.example.internal
+    - 192.168.1.0/24
+
+# Secrets the VM uses without ever holding them. The VM gets a placeholder
+# (kastl_<name>_placeholder) in the environment variables of the service; kastl's egress
+# proxy puts the secret into HTTPS requests to the service's hosts (Authorization,
+# X-Api-Key, the listed headers, also inside Basic credentials) and replaces it in answers.
+# The secret comes from a file or a command on this computer (never from the project), read
+# when the VM starts, every refresh interval and after a 401. Needs internet (true or a list).
+# Names: lowercase letters and digits ('-' allowed), unique environment variables.
+credentials:
+  # Your Claude subscription for Claude Code in the VM: run /login in claude once; the
+  # login is kept on this computer and shared by all VMs. No file or command.
+  claude:
+    service: claude
+  # GH_TOKEN and GITHUB_TOKEN for gh, git over HTTPS and the API (github.com,
+  # api.github.com, uploads.github.com). Default source: 'gh auth token'.
+  github:
+    service: github
+  # OPENAI_API_KEY for api.openai.com, from a command printing the secret (an argument
+  # list, run without a shell, stdin /dev/null, 30 s timeout).
+  openai:
+    service: openai
+    command: [pass, show, openai]
+  # anthropic: ANTHROPIC_API_KEY for api.anthropic.com (an API key instead of the
+  # subscription; use one of the two).
+  # GITEA_TOKEN and GITEA_INSTANCE_URL (tea, scripts) for your Gitea server, which must be
+  # named, plus podman/docker logins for its container registry (no 'podman login' in the
+  # VM; the token needs a package scope).
+  gitea:
+    service: gitea
+    hosts: [git.example.com]
+    file: ~/.secrets/gitea-token
+    # Container registry logins (~/.config/containers/auth.json, ~/.docker/config.json).
+    # Default: true for gitea, false for the others; registry: true works for any
+    # registry with token authentication (Harbor, GitLab, GHCR …).
+    registry: true
+    # User name of the registry logins. Default: kastl (Gitea ignores it for tokens).
+    username: kastl
+  # Any other service: hosts and at least one of env, headers or registry.
+  internal-api:
+    hosts: [api.example.com]
+    env: [EXAMPLE_TOKEN]
+    # Request headers that carry the secret, besides Authorization and X-Api-Key.
+    headers: [Private-Token]
+    file: ~/.secrets/example
+    # How often the secret is read again. Default: 1m for files, 1h for commands.
+    refresh: 10m
+
+# Environment of SSH sessions and login shells, merged with the project's env; these values
+# win. Taken literally (no ${localEnv:...} substitution).
+env:
+  GOMAXPROCS: "8"
+
+# Mounts in addition to the project's, see config.sample.yaml. Here the source may also be a
+# host directory anywhere (absolute or ~/), which must exist; never the project folder,
+# above it or in its .git/.kastl, nor kastl's own directories. Writable sources must not
+# contain a Git repository.
+mounts:
+  - source: ~/datasets
+    target: /data
+    readonly: true

@@ -1,6 +1,7 @@
-// Package site renders the kastl website: an HTML landing page plus the documentation of the
-// kastl repository (docs/, .kastl/config.sample.yaml), read directly from the checkout and
-// rewritten at render time so that its relative links work on the website.
+// Package site renders the kastl website: an HTML landing page plus the documentation of
+// the kastl repository (docs/, .kastl/config.sample.yaml, .kastl/override.sample.yaml),
+// read directly from the checkout and rewritten at render time so that its relative links
+// work on the website.
 package site
 
 import (
@@ -52,6 +53,9 @@ type Doc struct {
 	// RepoPath is the file's path in the kastl repository. Relative links are resolved against
 	// it, and links from other docs to it lead to this page.
 	RepoPath string
+	// Title and Intro head YAML docs (a sample file shown as one code block); Intro is
+	// Markdown, its %s becomes a link to the file in the repository.
+	Title, Intro string
 	// Nav is the short title in the navigation.
 	Nav string
 	// Summary is shown on the docs overview.
@@ -73,8 +77,22 @@ func Docs() []Doc {
 		{
 			Slug:     "config",
 			RepoPath: ".kastl/config.sample.yaml",
-			Nav:      "Configuration",
-			Summary:  "Every option of .kastl/config.yaml with its default.",
+			Title:    "Configuration reference",
+			Intro: "Every option of `.kastl/config.yaml`, as in %s of the kastl repository. Only `name` is " +
+				"required. Settings only the host may make belong into the [local override](/.kastl/override.sample.yaml).",
+			Nav:     "Configuration",
+			Summary: "Every option of .kastl/config.yaml with its default.",
+		},
+		{
+			Slug:     "override",
+			RepoPath: ".kastl/override.sample.yaml",
+			Title:    "Local override reference",
+			Intro: "Every option of the local override of a VM (`~/.config/kastl/vms/<vm-id>.yaml`, created by " +
+				"`kastl config edit`), as in %s of the kastl repository. Nothing is required; it lives on your " +
+				"computer only, so neither the VM nor a commit can change it. See the " +
+				"[user guide](/docs/guide.md#local-override).",
+			Nav:     "Local override",
+			Summary: "Every option of the local override: resources, ports, host lists, credentials and host directories of one VM.",
 		},
 		{
 			Slug:     "architecture",
@@ -122,6 +140,8 @@ type Page struct {
 	Section string
 	Body    template.HTML
 	TOC     []Heading
+	// Prev and Next are the neighbouring docs in navigation order (docs only; nil at the ends).
+	Prev, Next *Doc
 	// Source links to the page's source file in the kastl repository (docs only).
 	Source string
 	// Status is the HTTP status the page is meant for; 404 for the error page (not indexed).
@@ -177,10 +197,16 @@ func Build(cfg Config) error {
 			Description: "The kastl documentation: user guide, configuration reference and architecture."},
 		{Path: "/404.html", Title: "Page not found", Status: 404},
 	}
-	for _, d := range s.Docs {
+	for i, d := range s.Docs {
 		p, err := renderDoc(cfg, d)
 		if err != nil {
 			return fmt.Errorf("render %s: %w", d.RepoPath, err)
+		}
+		if i > 0 {
+			p.Prev = &s.Docs[i-1]
+		}
+		if i+1 < len(s.Docs) {
+			p.Next = &s.Docs[i+1]
 		}
 		pages = append(pages, p)
 	}

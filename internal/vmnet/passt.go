@@ -119,18 +119,29 @@ func PastaCommand(pid int, pidFile string) []string {
 	}
 }
 
-// SandboxCommand returns the argv of the sandbox that runs passt for the vhost-user socket
-// socketPath: self (the kastl executable) with SandboxArg, to be started in new user and
-// network namespaces. It accepts updates of block on controlSocket (empty: none).
+// PasstCommand returns the argv of passt for the vhost-user socket socketPath.
+func PasstCommand(socketPath string) []string {
+	return append([]string{"passt"}, PasstArgs(socketPath)...)
+}
+
+// NamespaceDNSServer is the address of the DNS forwarder in the sandbox's namespace (to
+// the host resolver), for programs that run there instead of passt (the egress proxy).
+func NamespaceDNSServer() string {
+	return namespaceDNS + ":53"
+}
+
+// SandboxCommand returns the argv of the sandbox that runs argv (passt, PasstCommand, or
+// the egress proxy): self (the kastl executable) with SandboxArg, to be started in new user
+// and network namespaces. It accepts updates of block on controlSocket (empty: none).
 // allow are exceptions from BlockedPrefixes and block, block is blocked in addition.
-func SandboxCommand(self, socketPath, controlSocket string, allow, block []netip.Prefix) ([]string, error) {
+func SandboxCommand(self string, argv []string, controlSocket string, allow, block []netip.Prefix) ([]string, error) {
 	spec, err := json.Marshal(SandboxSpec{
 		Allow:         allow,
 		Block:         block,
 		ControlSocket: controlSocket,
 		DNS:           netip.MustParseAddr(namespaceDNS),
 		Gateway:       netip.MustParseAddr(namespaceGateway),
-		Argv:          append([]string{"passt"}, PasstArgs(socketPath)...),
+		Argv:          argv,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("encode passt sandbox spec: %w", err)

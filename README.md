@@ -65,7 +65,8 @@ kastl shell                  # work in the VM (or: kastl zed, kastl claude)
 kastl merge                  # review the VM's commits, then fast-forward
 ```
 
-All options: [.kastl/config.sample.yaml](.kastl/config.sample.yaml).
+All options: [.kastl/config.sample.yaml](.kastl/config.sample.yaml); local overrides (per VM, with
+credentials and host ports): [.kastl/override.sample.yaml](.kastl/override.sample.yaml).
 
 ## Commands
 
@@ -109,11 +110,15 @@ kastl version
 - The VM and everything from it is untrusted: commits, branch names, and `.kastl/config.yaml`
   itself (it comes back with `kastl fetch`). The config cannot run host commands, read host
   variables or reach host paths outside the project.
-- The VM has no credentials and never pushes; its hooks and git config never run on the host.
+- The VM holds no credentials and never pushes; its hooks and git config never run on the host.
+  API tokens, container registry logins and your Claude login stay on the host: the VM only gets
+  placeholders, which kastl replaces with the secret on the way out
+  ([credentials](docs/guide.md#credentials)).
 - `kastl merge` marks files that run on the host (build files, scripts, CI, `.kastl/` …) with ⚠
   and locks the merge until they were reviewed.
 - The VM reaches the internet only, never the LAN, VPNs or the host
-  ([exceptions](docs/guide.md#exceptions)). SSH and forwarded ports use vsock, not the network.
+  ([exceptions](docs/guide.md#exceptions)), or [only the hosts you list](docs/guide.md#only-some-hosts).
+  SSH and forwarded ports use vsock, not the network.
 - Host-only settings (resources, secrets, extra mounts, GPUs) live in a
   [local override](docs/guide.md#local-override) no commit can change.
 - Mounts are read-only by default; a writable mount must not contain a git repository.

@@ -12,6 +12,7 @@ on:
       - website/**
       - docs/**
       - .kastl/config.sample.yaml
+      - .kastl/override.sample.yaml
       - release-signers
       - .github/workflows/website.yml
   pull_request:
@@ -19,6 +20,7 @@ on:
       - website/**
       - docs/**
       - .kastl/config.sample.yaml
+      - .kastl/override.sample.yaml
       - release-signers
       - .github/workflows/website.yml
   workflow_dispatch:

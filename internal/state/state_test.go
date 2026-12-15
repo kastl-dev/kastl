@@ -618,3 +618,27 @@ func TestBindWorkspaceKeepsWhitespace(t *testing.T) {
 	err = p.CheckWorkspace("/ws/a")
 	require.ErrorContains(t, err, `belongs to workspace "/ws/a "`, "a path without the space is another workspace")
 }
+
+func TestOtherVMPorts(t *testing.T) {
+	configHome := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	roots := Roots{Data: filepath.Join(t.TempDir(), "vms"), Runtime: filepath.Join(t.TempDir(), "run")}
+	for _, id := range []string{"self", "other", "stopped"} {
+		require.NoError(t, roots.Paths(id).Ensure())
+	}
+	require.NoError(t, os.WriteFile(roots.Paths("other").SSHPortFile(), []byte("2201\n"), 0o600))
+	require.NoError(t, os.WriteFile(roots.Paths("self").SSHPortFile(), []byte("2200\n"), 0o600))
+	dir := filepath.Join(configHome, "kastl", "vms")
+	require.NoError(t, os.MkdirAll(dir, 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "stopped.yaml"), []byte("network:\n  forwardPorts: [3000]\n"), 0o600))
+	// A running VM: its daemon spec has the forwards of its repository config too.
+	require.NoError(t, WriteJSON(roots.Paths("other").DaemonSpec(),
+		map[string]any{"forwards": []map[string]int{{"hostPort": 2201, "guestPort": 22}, {"hostPort": 8080, "guestPort": 8080}}}))
+	require.NoError(t, WriteJSON(roots.Paths("self").DaemonSpec(),
+		map[string]any{"forwards": []map[string]int{{"hostPort": 9999, "guestPort": 9999}}}))
+	require.NoError(t, os.WriteFile(roots.Paths("stopped").DaemonSpec(), []byte("{"), 0o600)) // unreadable: skipped
+
+	ports, err := roots.OtherVMPorts("self")
+	require.NoError(t, err)
+	assert.Equal(t, map[int]bool{2201: true, 3000: true, 8080: true}, ports, "not the own ports 2200, 9999")
+}

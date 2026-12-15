@@ -12,8 +12,7 @@ import (
 )
 
 func TestInternetSummary(t *testing.T) {
-	off := false
-	assert.Equal(t, "disabled", internetSummary(config.Network{Internet: &off}))
+	assert.Equal(t, "disabled", internetSummary(config.Network{Internet: &config.Internet{}}))
 	assert.Equal(t, "enabled (private networks blocked)", internetSummary(config.Network{}))
 	assert.Equal(t, "enabled (private networks blocked except 100.64.12.34/32, 2a02:8070:1:2::/64)",
 		internetSummary(config.Network{AllowPrivate: []netip.Prefix{

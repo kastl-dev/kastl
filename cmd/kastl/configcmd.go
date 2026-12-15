@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/desertbit/grumble"
 
@@ -79,6 +80,9 @@ func (w *workspace) printEffectiveConfig() {
 	}
 	fmt.Printf("SSH port:  %s\n", sshPort)
 	fmt.Printf("Internet:  %s\n", internetSummary(w.Cfg.Network))
+	for _, line := range egressStatusLines(configCredentials(w.Cfg), w.Cfg.Network.HostPorts, nil, time.Now()) {
+		fmt.Println(line)
+	}
 	if len(w.Cfg.Network.ForwardPorts) > 0 {
 		fmt.Printf("Forward:   %s\n", config.FormatPorts(w.Cfg.Network.ForwardPorts))
 	}

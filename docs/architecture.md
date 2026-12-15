@@ -16,7 +16,8 @@ kastl daemon (one per VM, closer-managed)
  │                    ── virtio-blk (ro) ───▶ seed  (JSON: user, keys, env, network, mounts …)
  │                    ── virtio-blk (ro) ───▶ GPU bundle → /usr/local/nvidia (only with GPUs)
  │                    ── VFIO (iommufd) ────▶ passed-through NVIDIA GPUs (vm.gpus of the override)
- ├─ pasta ▸ netns+nftables ▸ passt (vhost-user) ▶ eth0 (only with network.internet: true)
+ ├─ pasta ▸ netns+nftables ▸ passt (vhost-user) ▶ eth0 (network.internet: true)
+ │                         ▸ egress proxy ◀─ vsock ─ kastl-agent ◀ kastl0 (host list/credentials)
  ├─ TCP 127.0.0.1:<port> ── vsock ─────────▶ kastl-agent ─▶ sshd 127.0.0.1:22 / forwarded ports
  └─ virtiofsd × n ────── virtiofs ──────────▶ mounts of project subfolders (default read-only)
 ```
@@ -153,6 +154,104 @@ repo status 15 s; 5 s at shutdown).
   copies it into the namespace). `kastl start` checks `passt`/`pasta --help` for the options used
   (`optionsRequirement`).
 - `internet: false`: no network device at all.
+- Proxy mode (`config.ProxyMode`: `internet` is a host list, in the repo config or the override,
+  or there are credentials): no virtio-net device. The sandbox runs `kastl __egress-proxy <spec>`
+  (`internal/egress`, a separate process: it parses what the guest sends) instead of passt, so the
+  proxy's own connections pass the same nftables filter. The agent creates the TUN `kastl0`
+  (192.0.2.15/24, TEST-NET-1, so no real destination equals the guest address; default route via
+  192.0.2.1; what reaches it is discarded) and an nftables `ip kastl-egress` table: output and
+  prerouting (rootful container bridges; private ranges skipped there) NAT chains send DNS
+  (UDP/TCP 53) to its resolver on 192.0.2.15:53 and redirect all other TCP (not 127/8, not the
+  guest address) to its transparent listener `:15001`. The agent reads `SO_ORIGINAL_DST` and opens a
+  hybrid vsock connection to the host (CID 2, port `seed.EgressConnectPort` 1000; cloud-hypervisor
+  connects to the Unix socket `<vsock socket>_1000`) with the line `CONNECT <ip>:<port>`, then the
+  stream; DNS queries go to port 1001 framed like DNS over TCP. The guest has no IPv6 route.
+  With a host list the proxy decides by name (`Proxy.handleConnect`), never by the address the
+  guest chose: port 80 per request by its `Host` header (`plainServer`, a reverse proxy, so a
+  kept-alive connection cannot switch to another host; refused: 403 with the reason), other
+  ports per connection by the TLS SNI (peeked without consuming: crypto/tls parses the buffered
+  ClientHello and stops); allowed names are dialled by name with the namespace resolver
+  (169.254.1.1). Without SNI, without TLS on ports other than 80 and for names not on the lists
+  the connection is closed and the host recorded. TLS that is not terminated is decided by its
+  SNI only: a front end serving many names (CDN) may route a different `Host` inside it
+  (domain fronting), which the proxy cannot see. A host
+  must match every list (`Policy.Lists`: repo and override list), so a commit can only narrow the
+  override's list; credential hosts are always allowed. DNS (`answerDNS`): A records of allowed
+  names resolved by the proxy (TTL 60; names with only IPv6 addresses get the stand-in
+  198.51.100.1, TEST-NET-2, since the proxy connects by name), NXDOMAIN otherwise, AAAA empty.
+  Accept errors (out of descriptors) are retried, never end a listener. In open mode (credentials
+  without list) other types are forwarded and connections go to the original address as without
+  the proxy (no list to decide by): ports other than 443 without peeking (server-first protocols,
+  any protocol on 80), 443 after the SNI peek unless it names a credential host (terminated).
+  Log lines the guest triggers (refused or failed connections, DNS errors, TLS handshakes) are
+  limited (`egress.GuestLog`: the first 20, then a count per minute). Blocked hosts and credential
+  states go to `<runtime>/egress-status.json` (written at most every 250 ms; untrusted for
+  `kastl status`, which neutralizes it). Host names of `allowPrivate` must also be on the list (the proxy connects by
+  name; `kastl start` warns).
+- Credentials (override only, `config.Credential`, presets in `config.CredentialServices`): the VM
+  gets `kastl_<name>_placeholder` in its env. For TLS to a credential host on 443 the proxy
+  terminates TLS (`mitmServer`, an `http.Server` fed from a channel listener) with a leaf of the
+  VM's CA (`EnsureCA`, `<data>/egress-ca.{pem,key}`, ECDSA, critical name constraints: the
+  credential hosts and their subdomains, all IP ranges excluded, replaced when the hosts change;
+  leaves only in memory),
+  requires the request's `Host` to be the SNI (421 otherwise), replaces the placeholder in
+  `Authorization`, `X-Api-Key`, configured headers and inside Basic credentials, and forwards with
+  `httputil.ReverseProxy` (streaming, `Accept-Encoding` removed so answers are identity-encoded).
+  Requests without the placeholder (anonymous, or with credentials of the VM's own) pass
+  unchanged, without injection or masking: refusing foreign credentials would not hold (a token
+  can travel in a query, cookie or body) and would break anonymous requests. Keeping the secret
+  out of the VM is the proxy's job, not deciding which account the VM uses on a reachable host.
+  Answers are masked: secrets (and the Basic values sent) are replaced by their placeholders in
+  headers and bodies (`maskingReader`, holding back only a tail that may start a secret, so
+  streams keep flowing; gzip answers are decoded, other encodings refused with 502), trailers
+  (`trailerMasker`, when ReverseProxy closes the body before copying them) and 1xx answers such
+  as 103 Early Hints (`maskingTransport`: a client trace composed before ReverseProxy's masks
+  their headers in place). Upgrades
+  (WebSocket) of requests that carry a secret are refused (501): the raw stream is not masked.
+  When a secret is not available, the guest gets a 503 without the host's error text. The daemon
+  reads the secrets (`credentialManager`: file, or command as argv without shell, stdin
+  `/dev/null`, 30 s, 64 KiB; never in the proxy, never in a spec file) and hands them over the
+  control socket `<runtime>/egress-control.sock` (JSON lines, not a vsock port); every refresh
+  interval and when the proxy reports a 401 (at most once a minute per credential: the proxy
+  limits itself, and the daemon enforces it on its own, `minAskedRefresh`, since the proxy parses
+  guest traffic; names it does not know are ignored). Failures are keyed daemon
+  warnings. The agent installs the CA (`/usr/local/share/ca-certificates/kastl-egress.crt`,
+  `update-ca-certificates` or `update-ca-trust`, else appended between markers to known bundles;
+  removed again without credentials) and sets `NODE_EXTRA_CA_CERTS`, `SSL_CERT_FILE` and
+  `REQUESTS_CA_BUNDLE` unless `env` sets them.
+- Container registries (`registry`, default for `gitea`, `registry.go`): the seed carries
+  `seed.RegistryLogin`s (host, user name, placeholder); the agent merges them into
+  `~/.config/containers/auth.json` and `~/.docker/config.json` (descriptors, no symlinks; the
+  user's entries stay, kastl's entries of removed credentials go). The proxy learns token
+  endpoints from `WWW-Authenticate: Bearer realm=…` of 401 answers (only on the credential's
+  hosts, https/443; `/v2/token` and requests with a `service=` query, the token protocol's
+  shape, always count, so realms from cached challenges are caught after a proxy restart) and
+  answers a request that carries the secret to a realm with `token`/`access_token`/
+  `refresh_token` swapped for placeholders `kastl_<name>_registry<hex>_placeholder` (at most 256
+  per credential, kept until `expires_in`, else 24 h, in memory only); a realm answer that is no
+  JSON object is refused (502). Later requests to the credential's hosts get the real tokens,
+  and the tokens a request carried are masked in its answer (not all kept tokens in every
+  answer: that would slow layer downloads down). Root disks record `ImageInfo.AgentLevel`; `start` refuses features the
+  agent of an older root disk lacks (`seed.*AgentLevel`).
+- Claude subscription (`service: claude`, `claude.go`): the tokens of a login are kept in
+  `$XDG_DATA_HOME/kastl/credentials/<name>.json` (0600, `flock` per name, shared by all VMs). The
+  proxy answers `POST /v1/oauth/token` on the credential hosts: a refresh with the placeholder
+  refresh token is answered from the store while the stored token is valid for more than 5 min,
+  else sent upstream with the real refresh token (an `invalid_grant` answer removes the stored
+  login). While a login is stored, every other token request (the code exchange of `/login`, a
+  refresh token of the VM's own) is answered with its placeholders and never stored, so a VM
+  cannot swap the account under the other VMs; without one, a successful exchange is stored and
+  returned with the placeholders `sk-ant-oat01-kastl-placeholder` /
+  `sk-ant-ort01-kastl-placeholder`. API requests get the stored access token. The seed carries the
+  placeholders and the real expiry (`seed.ClaudeLogin`); the agent writes
+  `~/.claude/.credentials.json` unless it holds a login of the VM's own (warning).
+- Host ports (`network.hostPorts`, override only, every network mode): the agent listens on
+  127.0.2.1:<port> (`/etc/hosts`: `host.kastl.internal`) and connects over vsock port 1002 with
+  `PORT <n>`; the daemon (`<vsock socket>_1002`) accepts only listed ports that are neither this VM's
+  forwards nor those of other VMs (`state.Roots.OtherVMPorts`: stored SSH ports, override
+  forwards, forwards in the daemon specs of running VMs; checked by `start` and per connection)
+  and dials 127.0.0.1, then [::1]. Beyond the 16-byte header (10 s deadline) the daemon
+  only pipes bytes; refused and failed connections are logged through `egress.GuestLog`.
 - SSH port: `ssh.port`, or allocated on first use (next free port in 2200–2999 from a hash of the
   VM ID, not stored by another VM) and kept in `<data>/ssh_port`. `start` checks ports beforehand.
   If another program took the stored automatic port, `start` allocates and stores a new one
@@ -519,7 +618,9 @@ and emits fsnotify events) on the directory opened below the share root without 
   tags; tags the VM has pointing elsewhere are no badge but a ⚠ in [2], since a push keeps them;
   unknown, so no badge, if the agent reports none; current right after `kastl push`, which refreshes
   the agent's cache; a push from a plain `git push vm` shows within the cache age, ≤ 10 s), ⇡n/⇡new
-  not pushed to the host upstream, ⚙ override, ↻ restart needed (also a changed `vm.gpus`), ⚠ guest
+  not pushed to the host upstream, ⚙ override, ↻ restart needed (also a changed `vm.gpus`;
+  `network.internet`, credentials and `hostPorts` compared as `inventory.EgressSettings` of the
+  daemon spec and the config), ⚠ guest
   warnings, `GPU` with a passed-through or assigned GPU (model in [2]; `kastl list`: "· GPU", "· GPU
   (auto)" for `vm.gpu` without a pinned one; ↻ not for a picked one). Nothing is fetched
   automatically. [2] lists the newest `tui.MaxNewCommits` fetched VM commits to review, mounts

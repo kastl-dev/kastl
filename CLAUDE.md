@@ -29,10 +29,11 @@ task website:test   # website generator tests, link check, pages in headless Chr
 ```
 
 The website ([website/README.md](website/README.md), own Go module) renders `docs/guide.md`,
-`docs/architecture.md` and `.kastl/config.sample.yaml` as its docs pages and deploys on every push
-to `master` that touches them. Its build fails on relative links to missing files and on broken
-anchors, so renaming a heading means updating the links to it. Its landing page repeats parts of
-the README (install, quick start, commands, security model): change both together.
+`docs/architecture.md`, `.kastl/config.sample.yaml` and `.kastl/override.sample.yaml` as its docs
+pages and deploys on every push to `master` that touches them. Its build fails on relative links
+to missing files and on broken anchors, so renaming a heading means updating the links to it. Its landing page repeats parts of
+the README (install, commands, security model): change both together. Its command list mirrors
+`kastl help`: update it when a command or its description changes.
 
 Release trust: `kastl` holds the GPU bundle's SHA256, so `SHA256SUMS.sig` covers everything. A new
 release key must change `release-signers` and the key and fingerprint in the README together (the
@@ -56,7 +57,8 @@ kastl daemon (one per VM, closer-managed)
  │                    ── virtio-blk (ro) ───▶ seed  (JSON: user, keys, env, network, mounts …)
  │                    ── virtio-blk (ro) ───▶ GPU bundle → /usr/local/nvidia (only with GPUs)
  │                    ── VFIO (iommufd) ────▶ passed-through NVIDIA GPUs (vm.gpus of the override)
- ├─ pasta ▸ netns+nftables ▸ passt (vhost-user) ▶ eth0 (only with network.internet: true)
+ ├─ pasta ▸ netns+nftables ▸ passt (vhost-user) ▶ eth0 (network.internet: true)
+ │                         ▸ egress proxy ◀─ vsock ─ kastl-agent ◀ kastl0 (host list/credentials)
  ├─ TCP 127.0.0.1:<port> ── vsock ─────────▶ kastl-agent ─▶ sshd 127.0.0.1:22 / forwarded ports
  └─ virtiofsd × n ────── virtiofs ──────────▶ mounts of project subfolders (default read-only)
 ```
@@ -66,7 +68,7 @@ kastl daemon (one per VM, closer-managed)
 The VM and everything coming from it is **untrusted**: repository content, commits, branch names,
 guest API answers, and `.kastl/config.yaml` itself (it comes back with `kastl fetch`).
 
-- The config can never run host commands (only `run.onCreate`/`run.onStart` inside the VM), never
+- The repo config can never run host commands (only `run.onCreate`/`run.onStart` in the VM), never
   substitute host variables (`${localEnv:…}` stays literal), and only reference host paths inside
   the project folder, also after resolving symlinks (`build.*`, `vm.kernel`, `mounts[].source`).
 - Mounts must not be or contain the project folder itself, `.git` or `.kastl`, nor be, contain or
@@ -118,7 +120,8 @@ guest API answers, and `.kastl/config.yaml` itself (it comes back with `kastl fe
   NAT64 range must be at least /104, i.e. an IPv4 /8; host names without wildcards).
 - Unknown config keys are rejected. Host-only settings belong in the local override
   (`$XDG_CONFIG_HOME/kastl/vms/<id>.yaml`: `vm.cpus/memory/rootDisk/dataDisk`, `ssh.port`, extra
-  `network.forwardPorts`, extra `network.allowPrivate`, `env`, extra `mounts`), which neither the VM
+  `network.forwardPorts`, extra `network.allowPrivate`, a narrowing `network.internet` list or
+  `false`, `network.hostPorts`, `credentials`, `env`, extra `mounts`), which neither the VM
   nor a commit can write. Override mounts (`Mount.Host`, `yaml:"-"` so the repo config cannot set
   it) take absolute host sources anywhere (`hostMountSource`: must exist, never the project folder,
   above it or in its `.git`/`.kastl`, never in, at or above kastl's own directories
@@ -127,6 +130,28 @@ guest API answers, and `.kastl/config.yaml` itself (it comes back with `kastl fe
   override only blocks `start`/`build`. An override applies only to the project recorded in
   `<id>.workspace` next to it (`config.LoadBoundOverride`): IDs are reused after `destroy`, its
   `env` must not follow.
+- Credentials (`credentials`, override only) are the one place where configuration runs host
+  commands: `command` is an argument list (no shell, stdin `/dev/null`, timeout) run by the daemon,
+  and once by `kastl start` with the terminal attached. That is acceptable only because neither the
+  VM nor a commit can write the override; never accept such a setting from the repo config. Secrets
+  never enter the VM: it holds placeholders, the egress proxy (a separate process in the sandbox,
+  never the daemon, parses the guest's traffic) replaces them only in requests over TLS to the
+  credential's hosts (request `Host` must equal the SNI), and masks secrets in answers. The
+  proxy's CA is per VM, name-constrained to the credential hosts and their subdomains (critical,
+  all IPs excluded; X.509 cannot express exact names), its key stays on the host. Claude logins live in
+  `$XDG_DATA_HOME/kastl/credentials` (inside `kastlDirs`); a VM's `/login` is stored only while
+  none is, so a VM cannot swap the account under the others. Host-side error details (paths,
+  credential command output) stay on the host. Tokens a container registry hands out for a
+  secret are kept on the host as well (placeholders in the VM, `egress/registry.go`).
+- With a host list the egress proxy decides by host name (SNI, HTTP `Host`), never by the address
+  the guest chose, and dials names it resolved itself (without a list, credentials only, it
+  connects to the guest's address except for TLS to credential hosts); a host must match every list (repo and override), so a commit
+  can only narrow the override's list (a list only in the repo config is the VM's to change, ⚠ in
+  the merge review). Exception: the hosts of the override's credentials are always reachable
+  (the override names them; a host list need not repeat them). Its status file is untrusted for
+  `kastl status` (termsafe).
+  `network.hostPorts` never reaches the SSH or forwarded ports of any kastl VM (`start` and the
+  daemon per connection, `state.Roots.OtherVMPorts`).
 - VM identity is bound to the workspace path (`<data>/workspace`): `name`, `name-2`, … for further
   clones. A bound ID is never handed to another project, so a commit cannot take over a foreign VM.
 - Every guest-provided string printed to a terminal (diffs, commit messages, authors, paths, branch
@@ -177,6 +202,7 @@ internal/vm/          cloud-hypervisor binary selection, arguments, REST client
 internal/embedded/    embedded assets (cloud-hypervisor, vmlinux, kastl-agent, git-lfs-transfer, e2fsck)
 internal/vmnet/       passt, pasta namespace, blocked ranges   internal/vmfs/   virtiofsd
 internal/netfilter/   nftables filter + routes in the passt namespace (not linked into the agent)
+internal/egress/      egress proxy (host lists, DNS, credential injection, Claude login), its CA
 internal/vsock/       hybrid vsock dialer and pipe
 internal/daemon/      supervisor (closer), port forwarding, host route watcher, mount change watcher
 internal/agent/       guest init implementation          internal/agentclient/ host client for it
@@ -235,3 +261,10 @@ Go (code, comments, commit messages and all docs in English):
   config) or only the host (override); validate strictly.
 - Commits: imperative summary line, body explaining why; keep docs/architecture.md and TODO.md in
   sync and tick off TODO items with a note on how they were verified (e.g. "(e2e)").
+- Every code change that users can notice (commands, flags, config options, keys, UI actions,
+  behavior) updates in the same change: the website (landing page
+  `website/site/templates/index.html`; the docs pages come from `docs/guide.md`,
+  `docs/architecture.md`, `.kastl/config.sample.yaml` and `.kastl/override.sample.yaml`, which
+  `TestSampleOverride` keeps complete; the override template `config.OverrideTemplate` shows the
+  same options), the `kastl help` texts of the commands, and the help overviews of the UI (`overviewHelp` in `internal/tui/overview_view.go`,
+  `helpLines` in `internal/tui/merge.go`). Then run `task website:test`.

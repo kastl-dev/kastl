@@ -134,8 +134,9 @@ func (w *warningList) add(warning string) {
 	w.write()
 }
 
-// set records warning under key, replacing an earlier warning with the same key, and
-// rewrites the file: at once if the last write is writeInterval ago, else when it is.
+// set records warning under key, replacing an earlier warning with the same key (empty:
+// none), and rewrites the file: at once if the last write is writeInterval ago, else when
+// it is.
 // The caller bounds the number of keys.
 func (w *warningList) set(key, warning string) {
 	w.mx.Lock()
@@ -208,7 +209,9 @@ func (w *warningList) listLocked() []string {
 	all := make([]string, 0, len(w.items)+len(w.keyed))
 	all = append(all, w.items...)
 	for _, k := range w.keyed {
-		all = append(all, k.text)
+		if k.text != "" { // Cleared.
+			all = append(all, k.text)
+		}
 	}
 	return all
 }

@@ -12,6 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/kastl-dev/kastl/internal/vmnet"
 )
 
 // TestStartPasta starts a process in the namespaces of the passt sandbox (sandboxAttr) and
@@ -74,13 +76,13 @@ func TestStartPastaFails(t *testing.T) {
 
 func TestStartPasstWithoutPIDFile(t *testing.T) {
 	d := &Daemon{}
-	_, _, _, err := d.startPasst()
+	_, _, _, err := d.startPasst(vmnet.PasstCommand(d.spec.VM.PasstSocket), d.spec.VM.PasstSocket, "passt")
 	require.ErrorContains(t, err, "no PID file for pasta")
 }
 
 func TestStartPasstWithoutNetfilterSocket(t *testing.T) {
 	d := &Daemon{spec: Spec{PastaPIDFile: filepath.Join(t.TempDir(), "pasta.pid")}}
-	_, _, _, err := d.startPasst()
+	_, _, _, err := d.startPasst(vmnet.PasstCommand(d.spec.VM.PasstSocket), d.spec.VM.PasstSocket, "passt")
 	require.ErrorContains(t, err, "no netfilter control socket")
 }
 

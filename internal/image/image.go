@@ -109,6 +109,7 @@ func Build(ctx context.Context, paths state.Paths, opts BuildOptions) error {
 		return fmt.Errorf("read hash of the image /home: %w", err)
 	}
 	info.HomeHash = strings.TrimSpace(string(homeHash))
+	info.AgentLevel = seed.AgentLevel
 
 	return state.WriteJSON(paths.ImageInfo(), info)
 }

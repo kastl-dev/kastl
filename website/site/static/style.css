@@ -133,6 +133,22 @@ img, svg { max-width: 100%; }
 .terminal-bar span { width: 11px; height: 11px; border-radius: 50%; background: var(--border); }
 .hero-terminal pre { margin: 0; border: 0; border-radius: 0; box-shadow: none; padding: 1.25rem; font-size: 0.95rem; }
 
+/* Why kastl (quote below the hero) */
+
+.why { padding: 3.5rem 0; border-bottom: 1px solid var(--border); background: var(--bg); }
+.why-quote { margin: 0 auto; }
+.why-quote blockquote {
+  margin: 0;
+  max-width: 52rem;
+  padding-left: 1.5rem;
+  border-left: 3px solid var(--accent);
+  font-size: 1.1rem;
+  line-height: 1.65;
+}
+.why-quote blockquote p { margin: 0 0 1rem; }
+.why-quote blockquote p:last-child { margin-bottom: 0; }
+.why-quote figcaption { margin-top: 1.25rem; padding-left: 1.5rem; color: var(--muted); font-weight: 600; }
+
 /* Sections */
 
 .section { padding: 5rem 0; border-bottom: 1px solid var(--border); }
@@ -157,7 +173,26 @@ img, svg { max-width: 100%; }
 }
 .card h3 { margin: 0 0 0.5rem; font-size: 1.1rem; }
 .card p { margin: 0; color: var(--muted); }
-.code-card pre { margin: 0.75rem 0 0; font-size: 0.82rem; }
+/* Commands: the output of `kastl help`, a terminal, so dark in both color schemes. */
+.help-screen {
+  background: #1c1c1b; color: #d4d4d0;
+  font: 0.85rem/1.55 var(--mono);
+  border: 1px solid var(--border); border-radius: var(--radius); box-shadow: var(--shadow);
+  padding: 1.25rem 1.5rem; margin: 0 0 1.5rem;
+}
+.help-screen p { margin: 0; }
+.help-screen dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0 2ch; margin: 0 0 0 2ch; }
+.help-screen dt { color: #fff; font-weight: 700; white-space: nowrap; }
+.help-screen dd { margin: 0; }
+.help-screen .help-prompt { color: #fff; margin-bottom: 0.75rem; }
+.help-dim { color: #8c8c87; font-weight: 400; }
+.help-screen .help-group { color: #f07240; font-weight: 700; margin-top: 1.1rem; }
+.help-screen .help-indent { margin-left: 2ch; }
+@media (max-width: 640px) {
+  .help-screen { font-size: 0.76rem; padding: 1rem; }
+  .help-screen dl { grid-template-columns: 1fr; }
+  .help-screen dd { margin: 0 0 0.35rem 2ch; color: #b4b4b0; }
+}
 
 .cards.four { grid-template-columns: repeat(4, 1fr); }
 
@@ -182,6 +217,8 @@ img, svg { max-width: 100%; }
   background: var(--accent); color: #fff; font-size: 0.95rem; font-weight: 700;
   box-shadow: 0 0 0 6px var(--bg);
 }
+
+
 
 /* Windows: code with a title bar, as in a terminal or editor. */
 .window {
@@ -213,10 +250,6 @@ img, svg { max-width: 100%; }
   transform: rotate(-45deg);
 }
 
-.install-details { margin-top: 3rem; grid-template-columns: 1fr 1fr; }
-.install-details h3 { margin-top: 0; }
-.install-details ul { padding-left: 1.2rem; }
-.install-details li { margin: 0.3rem 0; }
 
 /* Code blocks (chroma) */
 
@@ -294,6 +327,40 @@ pre:hover .copy, .copy:focus-visible { opacity: 1; }
 .prose blockquote { margin: 1rem 0; padding: 0.25rem 1rem; border-left: 3px solid var(--accent); color: var(--muted); }
 .source-link { margin-top: 4rem; padding-top: 1.5rem; border-top: 1px solid var(--border); font-size: 0.9rem; }
 
+/* Callouts: GitHub alerts ("> [!WARNING]") in the docs. */
+.prose .callout {
+  --callout: var(--muted);
+  margin: 1.5rem 0; padding: 0.85rem 1.1rem;
+  border: 1px solid color-mix(in srgb, var(--callout) 35%, var(--border));
+  border-left: 4px solid var(--callout);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: color-mix(in srgb, var(--callout) 7%, var(--surface));
+  color: var(--text);
+}
+.prose .callout p { margin: 0.5rem 0 0; }
+.prose .callout > :first-child { margin-top: 0; }
+.prose .callout-title { color: var(--callout); font-weight: 700; font-size: 0.9rem; letter-spacing: 0.02em; text-transform: uppercase; }
+.prose .callout-note { --callout: #2f6fb3; }
+.prose .callout-tip { --callout: #2f8a4c; }
+.prose .callout-important { --callout: #7b4fc4; }
+.prose .callout-warning { --callout: #b7791f; }
+.prose .callout-caution { --callout: #c0392b; }
+@media (prefers-color-scheme: dark) {
+  .prose .callout-note { --callout: #6aa7e8; }
+  .prose .callout-tip { --callout: #6cc28a; }
+  .prose .callout-important { --callout: #b294f0; }
+  .prose .callout-warning { --callout: #e3b341; }
+  .prose .callout-caution { --callout: #f07a6a; }
+}
+
+/* Previous / next doc at the end of a doc page. */
+.pager { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-top: 4rem; }
+.pager a { display: flex; flex-direction: column; gap: 0.2rem; text-decoration: none; font-weight: 600; color: var(--text); }
+.pager a:hover { border-color: var(--accent); }
+.pager span { color: var(--muted); font-size: 0.85rem; font-weight: 400; }
+.pager-next { grid-column: 2; text-align: right; }
+.pager + .source-link { margin-top: 2rem; }
+
 .doc-list { display: grid; gap: 1rem; margin-top: 2rem; }
 .doc-card { display: block; text-decoration: none; color: var(--text); transition: border-color 0.15s; }
 .doc-card:hover { border-color: var(--accent); color: var(--text); }
@@ -321,7 +388,7 @@ pre:hover .copy, .copy:focus-visible { opacity: 1; }
 
 @media (max-width: 960px) {
   .hero { padding: 3rem 0; }
-  .hero-inner, .split, .install-details { grid-template-columns: 1fr; gap: 2.5rem; }
+  .hero-inner, .split { grid-template-columns: 1fr; gap: 2.5rem; }
   .timeline-step { grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
   .cards.three, .cards.four { grid-template-columns: repeat(2, 1fr); }
   .docs-layout { grid-template-columns: 1fr; gap: 1.5rem; padding-top: 1.5rem; }

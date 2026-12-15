@@ -15,14 +15,18 @@ task website:test      # generator tests, then every page in headless Chromium (
 ## Sources
 
 - The docs pages render kastl's own files: [docs/guide.md](../docs/guide.md),
-  [docs/architecture.md](../docs/architecture.md) and
-  [.kastl/config.sample.yaml](../.kastl/config.sample.yaml); the list is `site.Docs`. Relative
+  [docs/architecture.md](../docs/architecture.md),
+  [.kastl/config.sample.yaml](../.kastl/config.sample.yaml) and
+  [.kastl/override.sample.yaml](../.kastl/override.sample.yaml); the list is `site.Docs`. Relative
   links are rewritten at build time: links to another doc lead to its page, all others to the file
   on GitHub. A link to a file that does not exist fails the build, as does a broken anchor, so
-  keep heading names in mind when linking to them.
+  keep heading names in mind when linking to them. GitHub alerts (`> [!NOTE]`, `[!TIP]`,
+  `[!IMPORTANT]`, `[!WARNING]`, `[!CAUTION]`) become callout boxes, so they look alike on GitHub
+  and the website. Doc pages end with links to the previous and next doc in `site.Docs` order.
 - The landing page (`site/templates/index.html`) repeats parts of the [README](../README.md)
-  (install, quick start, commands, security model): change both together. The release key and its
-  fingerprint come from [release-signers](../release-signers) itself.
+  (install, commands, security model): change both together. The release key and its
+  fingerprint come from [release-signers](../release-signers) itself. The command list mirrors
+  `kastl help`: update it when a command or its description changes.
 - The logos come from `docs/`; `site/static/` holds the styles, the script, the favicon and
   `CNAME`.
 

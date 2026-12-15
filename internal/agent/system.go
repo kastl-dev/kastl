@@ -32,12 +32,15 @@ func setupSystem(logger *slog.Logger, cfg *seed.Seed) error {
 	}
 
 	hosts := fmt.Sprintf("127.0.0.1\tlocalhost %[1]s\n::1\tlocalhost %[1]s\n", cfg.Hostname)
+	if len(cfg.HostPorts) > 0 {
+		hosts += seed.HostAliasAddress + "\t" + seed.HostAlias + "\n"
+	}
 	err = writeFile("/etc/hosts", hosts, 0o644)
 	if err != nil {
 		return err
 	}
 
-	err = setupNetwork(logger, cfg.Network)
+	err = setupNetwork(logger, cfg.Network, cfg.Egress)
 	if err != nil {
 		return fmt.Errorf("set up network: %w", err)
 	}
@@ -72,8 +75,9 @@ func validEnvKey(key string) bool {
 	return true
 }
 
-// setupNetwork brings up loopback and, if enabled, the virtio-net interface with a static configuration.
-func setupNetwork(logger *slog.Logger, enabled bool) error {
+// setupNetwork brings up loopback and, if enabled, the virtio-net interface with a static
+// configuration, or in proxy mode the interface whose traffic goes to the egress proxy.
+func setupNetwork(logger *slog.Logger, enabled, proxy bool) error {
 	lo, err := netlink.LinkByName("lo")
 	if err != nil {
 		return fmt.Errorf("find loopback: %w", err)
@@ -83,6 +87,9 @@ func setupNetwork(logger *slog.Logger, enabled bool) error {
 		return fmt.Errorf("bring up loopback: %w", err)
 	}
 
+	if proxy {
+		return setupEgressNetwork(logger)
+	}
 	if !enabled {
 		logger.Info("network disabled")
 		return nil
@@ -113,12 +120,7 @@ func setupNetwork(logger *slog.Logger, enabled bool) error {
 		return fmt.Errorf("add default route: %w", err)
 	}
 
-	// resolv.conf may be a dangling symlink in container images.
-	err = os.Remove("/etc/resolv.conf")
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return fmt.Errorf("remove /etc/resolv.conf: %w", err)
-	}
-	err = writeFile("/etc/resolv.conf", "nameserver "+seed.GuestDNS+"\n", 0o644)
+	err = writeResolvConf(seed.GuestDNS)
 	if err != nil {
 		return err
 	}

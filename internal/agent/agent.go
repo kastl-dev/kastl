@@ -159,7 +159,11 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 	setupRuntimeConfig(cfg, warnings)
 	warnings.addAll(setupSubordinateIDs(user))
 
-	env, sessionWarnings, err := setupSession(cfg.Env, user)
+	caEnv, caWarnings := setupEgressCA(logger, reaper, "/", cfg.EgressCA)
+	warnings.addAll(caWarnings)
+	warnings.addAll(setupClaudeLogin(user, cfg.Claude))
+	warnings.addAll(setupRegistryLogins(user, cfg.Registries))
+	env, sessionWarnings, err := setupSession(withDefaults(cfg.Env, caEnv), user)
 	warnings.addAll(sessionWarnings)
 	if err != nil {
 		return time.Time{}, fmt.Errorf("set up session environment: %w", err)
@@ -186,6 +190,7 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 	go restartContainers(logger, reaper, user, env, cgroup)
 	go runMaintenance(logger, reaper)
 
+	warnings.addAll(serveHostPorts(logger, cfg.HostPorts))
 	ports := append([]int{sshPort}, cfg.ForwardPorts...)
 	for _, port := range ports {
 		go serveForward(logger, port)

@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/kastl-dev/kastl/internal/seed"
 )
 
 // Paths holds all host paths belonging to a single VM.
@@ -191,6 +193,32 @@ func (p Paths) PasstSocket() string { return filepath.Join(p.Runtime, "passt.soc
 // the daemon updates the blocked host routes.
 func (p Paths) NetfilterSocket() string { return filepath.Join(p.Runtime, "netfilter.sock") }
 
+// EgressConnectSocket and EgressDNSSocket return the Unix sockets on which the egress proxy
+// receives the guest's connections and DNS queries over hybrid vsock
+// (<vsock socket>_<port>, see seed.EgressConnectPort).
+func (p Paths) EgressConnectSocket() string {
+	return p.VsockSocket() + "_" + strconv.Itoa(seed.EgressConnectPort)
+}
+
+// EgressDNSSocket see EgressConnectSocket.
+func (p Paths) EgressDNSSocket() string {
+	return p.VsockSocket() + "_" + strconv.Itoa(seed.EgressDNSPort)
+}
+
+// EgressControlSocket returns the socket through which the daemon hands secrets to the egress
+// proxy. Not a vsock port: the guest must not reach it.
+func (p Paths) EgressControlSocket() string { return filepath.Join(p.Runtime, "egress-control.sock") }
+
+// EgressStatusFile returns the status file of the egress proxy (blocked hosts, credentials).
+func (p Paths) EgressStatusFile() string { return filepath.Join(p.Runtime, "egress-status.json") }
+
+// EgressCACert and EgressCAKey return the files of the VM's CA of the egress proxy (with
+// credentials; the guest trusts the certificate, the key stays on the host).
+func (p Paths) EgressCACert() string { return filepath.Join(p.Data, "egress-ca.pem") }
+
+// EgressCAKey see EgressCACert.
+func (p Paths) EgressCAKey() string { return filepath.Join(p.Data, "egress-ca.key") }
+
 // PastaPIDFile returns the path where pasta writes its PID once it configured the network
 // namespace of the passt sandbox.
 func (p Paths) PastaPIDFile() string { return filepath.Join(p.Runtime, "pasta.pid") }
@@ -235,4 +263,10 @@ func (p Paths) RecordSetupDone(pid int) error {
 		return fmt.Errorf("record finished start: %w", err)
 	}
 	return nil
+}
+
+// CredentialsDir returns the directory of the logins of login credentials (Claude),
+// shared by all VMs: $XDG_DATA_HOME/kastl/credentials.
+func (r Roots) CredentialsDir() string {
+	return filepath.Join(filepath.Dir(r.Data), "credentials")
 }

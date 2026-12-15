@@ -44,7 +44,7 @@ func TestPastaCommand(t *testing.T) {
 func TestSandboxCommand(t *testing.T) {
 	allow := []netip.Prefix{netip.MustParsePrefix("100.64.12.34/32")}
 	block := []netip.Prefix{netip.MustParsePrefix("2001:db8:1::/64")}
-	argv, err := SandboxCommand("/usr/bin/kastl", "/p.sock", "/c.sock", allow, block)
+	argv, err := SandboxCommand("/usr/bin/kastl", PasstCommand("/p.sock"), "/c.sock", allow, block)
 	require.NoError(t, err)
 
 	require.Len(t, argv, 3)

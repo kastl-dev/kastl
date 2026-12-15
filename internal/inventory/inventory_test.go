@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/kastl-dev/kastl/internal/config"
 	"github.com/kastl-dev/kastl/internal/daemon"
+	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/sshcfg"
 	"github.com/kastl-dev/kastl/internal/state"
 	"github.com/kastl-dev/kastl/internal/vm"
@@ -600,7 +602,7 @@ func TestReadResourcesPendingMountsAndDataDisk(t *testing.T) {
 	require.NoError(t, os.WriteFile(paths.DataDisk(), nil, 0o600))
 	require.NoError(t, os.Truncate(paths.DataDisk(), 4<<30))
 	writeSpec := func(mounts []string) {
-		require.NoError(t, state.WriteJSON(paths.DaemonSpec(), daemon.Spec{VM: vm.Spec{CPUs: 2}, Mounts: mounts}))
+		require.NoError(t, state.WriteJSON(paths.DaemonSpec(), daemon.Spec{VM: vm.Spec{CPUs: 2, PasstSocket: "/p.sock"}, Mounts: mounts}))
 	}
 
 	// Started with the configured mounts: nothing pending.
@@ -680,9 +682,9 @@ func TestReadResourcesPendingNetworkFilter(t *testing.T) {
 	assert.Empty(t, res.PendingChanges())
 	assert.Equal(t, map[string][]netip.Addr{"git.intern": {netip.MustParseAddr("100.92.1.5")}}, res.AllowHosts)
 
-	// Without internet there is nothing to filter.
+	// Without internet there is nothing to filter; the config turns it on with a restart.
 	writeSpec(daemon.Spec{})
-	assert.Empty(t, ReadResources(paths, "proj", ws, true).PendingChanges())
+	assert.Equal(t, []string{"internet"}, ReadResources(paths, "proj", ws, true).PendingChanges())
 }
 
 func TestReadResourcesGPUs(t *testing.T) {
@@ -705,12 +707,12 @@ func TestReadResourcesGPUs(t *testing.T) {
 	assert.Empty(t, res.PendingChanges())
 
 	// Running without a GPU (started before the assignment): restart pending.
-	require.NoError(t, state.WriteJSON(paths.DaemonSpec(), daemon.Spec{VM: vm.Spec{CPUs: 2}}))
+	require.NoError(t, state.WriteJSON(paths.DaemonSpec(), daemon.Spec{VM: vm.Spec{CPUs: 2, PasstSocket: "/run/passt.sock"}}))
 	res = ReadResources(paths, "proj", ws, true)
 	assert.Empty(t, res.GPUs, "the running VM has none")
 	assert.Equal(t, []string{"gpus none → 0000:02:00.0"}, res.PendingChanges())
 
-	require.NoError(t, state.WriteJSON(paths.DaemonSpec(), daemon.Spec{VM: vm.Spec{CPUs: 2, GPUs: []string{"0000:02:00.0"}}}))
+	require.NoError(t, state.WriteJSON(paths.DaemonSpec(), daemon.Spec{VM: vm.Spec{CPUs: 2, GPUs: []string{"0000:02:00.0"}, PasstSocket: "/run/passt.sock"}}))
 	res = ReadResources(paths, "proj", ws, true)
 	assert.Equal(t, []string{"0000:02:00.0"}, res.GPUs)
 	assert.Empty(t, res.PendingChanges())
@@ -766,4 +768,53 @@ func TestExecuteRechecksOrphanOverrides(t *testing.T) {
 	assert.NoFileExists(t, filepath.Join(overrideDir, "ghost.yaml"))
 	assert.NoFileExists(t, filepath.Join(overrideDir, "ghost.workspace"))
 	assert.NoFileExists(t, filepath.Join(overrideDir, "lonely.workspace"))
+}
+
+func TestEgressSettingsPending(t *testing.T) {
+	effective := func(override string) *config.Config {
+		cfg, err := config.Parse([]byte("name: demo\n"))
+		require.NoError(t, err)
+		parsed, err := config.ParseOverride([]byte(override))
+		require.NoError(t, err)
+		cfg, err = parsed.Apply(cfg)
+		require.NoError(t, err)
+		return cfg
+	}
+	// The daemon spec as kastl start writes it and kastl status reads it back.
+	started := func(cfg *config.Config) daemon.Spec {
+		spec := daemon.Spec{HostPorts: cfg.Network.HostPorts}
+		if cfg.ProxyMode() {
+			spec.Egress = &egress.Spec{Hosts: cfg.Network.InternetHosts}
+			for _, credential := range cfg.Credentials {
+				spec.Egress.Credentials = append(spec.Egress.Credentials, egress.CredentialFromConfig(credential))
+				source, ok := daemon.CredentialSourceFromConfig(credential)
+				if ok {
+					spec.Credentials = append(spec.Credentials, source)
+				}
+			}
+		} else if cfg.Network.InternetEnabled() {
+			spec.VM.PasstSocket = "/run/passt.sock"
+		}
+		data, err := json.Marshal(spec)
+		require.NoError(t, err)
+		var read daemon.Spec
+		require.NoError(t, json.Unmarshal(data, &read))
+		return read
+	}
+	pending := func(running, configured *config.Config) []string {
+		return Resources{
+			Egress: runningEgress(started(running)), ConfiguredEgress: configuredEgress(configured), EgressKnown: true,
+		}.PendingChanges()
+	}
+
+	plain := effective("vm:\n  cpus: 2\n")
+	full := effective("network:\n  internet: [github.com]\n  hostPorts: [11434]\n" +
+		"credentials:\n  gh:\n    service: github\n  claude:\n    service: claude\n")
+	assert.Empty(t, pending(plain, plain))
+	assert.Empty(t, pending(full, full))
+	assert.Equal(t, []string{"internet", "credentials", "hostPorts"}, pending(plain, full))
+	assert.Equal(t, []string{"credentials"}, pending(full, effective(
+		"network:\n  internet: [github.com]\n  hostPorts: [11434]\n"+
+			"credentials:\n  gh:\n    service: github\n    refresh: 5m\n  claude:\n    service: claude\n")))
+	assert.Equal(t, []string{"internet"}, pending(plain, effective("network:\n  internet: false\n")))
 }

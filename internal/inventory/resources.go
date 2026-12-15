@@ -12,6 +12,7 @@ import (
 
 	"github.com/kastl-dev/kastl/internal/config"
 	"github.com/kastl-dev/kastl/internal/daemon"
+	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/state"
 )
 
@@ -75,6 +76,12 @@ type Resources struct {
 	ConfiguredGPUs []string
 	GPUsKnown      bool
 	GPUNeeded      bool
+	// Egress and ConfiguredEgress describe network.internet, the credentials and
+	// network.hostPorts of the running VM and of the effective config (see egressSettings);
+	// EgressKnown is set if both are known.
+	Egress           EgressSettings
+	ConfiguredEgress EgressSettings
+	EgressKnown      bool
 }
 
 // PendingChanges describes the settings a running VM would get on restart, e.g.
@@ -106,6 +113,17 @@ func (r Resources) PendingChanges() []string {
 		}
 	case !slices.Equal(r.GPUs, r.ConfiguredGPUs):
 		changes = append(changes, fmt.Sprintf("gpus %s → %s", gpuList(r.GPUs), gpuList(r.ConfiguredGPUs)))
+	}
+	if r.EgressKnown {
+		if r.Egress.Internet != r.ConfiguredEgress.Internet {
+			changes = append(changes, "internet")
+		}
+		if r.Egress.Credentials != r.ConfiguredEgress.Credentials {
+			changes = append(changes, "credentials")
+		}
+		if r.Egress.HostPorts != r.ConfiguredEgress.HostPorts {
+			changes = append(changes, "hostPorts")
+		}
 	}
 	if r.DataDiskBytes != 0 && r.ConfiguredDataDiskBytes > r.DataDiskBytes {
 		changes = append(changes, fmt.Sprintf("dataDisk %s → %s", sizeString(r.DataDiskBytes), sizeString(r.ConfiguredDataDiskBytes)))
@@ -165,7 +183,10 @@ func ReadResources(paths state.Paths, vmID, workspace string, running bool) Reso
 			if cfg != nil {
 				res.Mounts, res.ConfiguredMounts, res.MountsKnown = spec.Mounts, config.MountStrings(cfg.Mounts), true
 			}
-			if spec.VM.PasstSocket != "" && cfg != nil && cfg.Network.InternetEnabled() {
+			if cfg != nil {
+				res.Egress, res.ConfiguredEgress, res.EgressKnown = runningEgress(spec), configuredEgress(cfg), true
+			}
+			if (spec.VM.PasstSocket != "" || spec.Egress != nil) && cfg != nil && cfg.Network.InternetEnabled() {
 				res.AllowPrivate, res.ConfiguredAllowPrivate, res.AllowPrivateKnown = spec.AllowPrivate, cfg.Network.AllowPrivate, true
 				res.AllowHosts, res.ConfiguredAllowHosts = spec.AllowHosts, cfg.Network.AllowHosts
 			}
@@ -300,4 +321,79 @@ func repoDataDiskGrowth(paths state.Paths, dataDisk string) (from, to int64) {
 		return 0, 0
 	}
 	return current, size
+}
+
+// EgressSettings are the outbound settings that apply on start, as comparable text.
+type EgressSettings struct {
+	// Internet is "off", "on" or the host lists ("only …").
+	Internet string
+	// Credentials are the credentials as the daemon gets them (hosts, sources).
+	Credentials string
+	// HostPorts are the ports of network.hostPorts.
+	HostPorts string
+}
+
+// runningEgress returns the outbound settings the VM was started with.
+func runningEgress(spec daemon.Spec) EgressSettings {
+	var settings EgressSettings
+	var credentials []egress.Credential
+	var hosts [][]string
+	if spec.Egress != nil {
+		credentials, hosts = spec.Egress.Credentials, spec.Egress.Hosts
+	}
+	settings.Internet = internetSetting(spec.VM.PasstSocket != "" || spec.Egress != nil, hosts)
+	settings.Credentials = credentialsSetting(credentials, spec.Credentials)
+	settings.HostPorts = portsSetting(spec.HostPorts)
+	return settings
+}
+
+// configuredEgress returns the outbound settings cfg starts a VM with (as kastl start
+// builds the daemon spec: credentials only with the egress proxy).
+func configuredEgress(cfg *config.Config) EgressSettings {
+	var settings EgressSettings
+	var credentials []egress.Credential
+	var sources []daemon.CredentialSource
+	if cfg.ProxyMode() {
+		for _, credential := range cfg.Credentials {
+			credentials = append(credentials, egress.CredentialFromConfig(credential))
+			source, ok := daemon.CredentialSourceFromConfig(credential)
+			if ok {
+				sources = append(sources, source)
+			}
+		}
+	}
+	settings.Internet = internetSetting(cfg.Network.InternetEnabled(), cfg.Network.InternetHosts)
+	settings.Credentials = credentialsSetting(credentials, sources)
+	settings.HostPorts = portsSetting(cfg.Network.HostPorts)
+	return settings
+}
+
+// internetSetting describes network.internet.
+func internetSetting(enabled bool, hosts [][]string) string {
+	switch {
+	case !enabled:
+		return "off"
+	case len(hosts) == 0:
+		return "on"
+	default:
+		return fmt.Sprintf("only %q", hosts)
+	}
+}
+
+// credentialsSetting describes the credentials the egress proxy and the daemon get.
+func credentialsSetting(credentials []egress.Credential, sources []daemon.CredentialSource) string {
+	var parts []string
+	for _, credential := range credentials {
+		parts = append(parts, fmt.Sprintf("%s %s %q %q %t %t", credential.Name, credential.Service,
+			credential.Hosts, credential.Headers, credential.Login, credential.Registry))
+	}
+	for _, source := range sources {
+		parts = append(parts, fmt.Sprintf("%s %q %q %s", source.Name, source.File, source.Command, source.Refresh))
+	}
+	return strings.Join(parts, "\n")
+}
+
+// portsSetting describes network.hostPorts.
+func portsSetting(ports []int) string {
+	return fmt.Sprint(ports)
 }

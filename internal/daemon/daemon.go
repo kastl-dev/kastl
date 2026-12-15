@@ -21,6 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"github.com/kastl-dev/kastl/internal/agentclient"
+	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/gitguard"
 	"github.com/kastl-dev/kastl/internal/gpu"
 	"github.com/kastl-dev/kastl/internal/netfilter"
@@ -83,7 +84,18 @@ type Spec struct {
 	// PastaPIDFile is where pasta writes its PID once it configured the network namespace
 	// of the passt sandbox; required with VM.PasstSocket.
 	PastaPIDFile string `json:"pastaPidFile,omitempty"`
-	PIDFile      string `json:"pidFile"`
+	// Egress runs the egress proxy instead of passt (proxy mode, VM.PasstSocket empty): the
+	// guest reaches the internet only through it. Nil: no proxy.
+	Egress *egress.Spec `json:"egress,omitempty"`
+	// Credentials are the sources of the secrets the daemon hands to the egress proxy.
+	Credentials []CredentialSource `json:"credentials,omitempty"`
+	// HostPorts are the ports on the host's loopback the guest may connect to
+	// (network.hostPorts, over vsock seed.HostPortsPort).
+	HostPorts []int `json:"hostPorts,omitempty"`
+	// StateRoots are kastl's VM directories: host ports of other VMs (their SSH and forwarded
+	// ports) are refused (state.Roots.OtherVMPorts). Empty with no host ports.
+	StateRoots state.Roots `json:"stateRoots"`
+	PIDFile    string      `json:"pidFile"`
 	// LockFile is locked (flock) for the whole lifetime of the daemon, so a second daemon
 	// for the same VM refuses to start instead of booting the same disks twice. Optional.
 	LockFile string `json:"lockFile"`
@@ -236,7 +248,10 @@ func New(cl closer.Closer, spec Spec, logger *slog.Logger) (d *Daemon, err error
 			})
 		}
 
-		sockets := []string{spec.VM.APISocket, spec.VM.VsockSocket, spec.VM.PasstSocket, spec.NetfilterSocket}
+		sockets := []string{spec.VM.APISocket, spec.VM.VsockSocket, spec.VM.PasstSocket, spec.NetfilterSocket, hostPortsSocket(spec)}
+		if spec.Egress != nil {
+			sockets = append(sockets, spec.Egress.ConnectSocket, spec.Egress.DNSSocket, spec.Egress.ControlSocket, spec.Egress.StatusFile)
+		}
 		for _, share := range spec.Shares {
 			sockets = append(sockets, share.Socket)
 		}
@@ -271,18 +286,38 @@ func New(cl closer.Closer, spec Spec, logger *slog.Logger) (d *Daemon, err error
 			}
 		})
 
-		if spec.VM.PasstSocket != "" {
-			sandbox, pasta, block, err := d.startPasst()
+		if spec.VM.PasstSocket != "" || spec.Egress != nil {
+			inner, socket, name := vmnet.PasstCommand(spec.VM.PasstSocket), spec.VM.PasstSocket, "passt"
+			if spec.Egress != nil {
+				inner, socket, name, err = egressCommand(*spec.Egress)
+				if err != nil {
+					return err
+				}
+			}
+			sandbox, pasta, block, err := d.startPasst(inner, socket, name)
 			if err != nil {
 				return err
 			}
 			helpers = append(helpers, sandbox, pasta) // The sandbox ends passt.
-			d.watch(sandbox, "passt ended: the VM has no network")
+			d.watch(sandbox, name+" ended: the VM has no network")
 			d.watch(pasta, "pasta ended: the VM has no network")
 			watcher := d.newHostRouteWatcher(spec.NetfilterSocket)
 			closer.Routine(d.Closer, func() error {
 				return watcher.run(d.ClosingChan(), block)
 			})
+		}
+
+		if spec.Egress != nil && len(spec.Credentials) > 0 {
+			credentials := newCredentialManager(spec.Egress.ControlSocket, spec.Credentials, d.warnings, d.logger)
+			closer.Routine(d.Closer, func() error {
+				return credentials.run(d.ClosingChan())
+			})
+		}
+		if len(spec.HostPorts) > 0 {
+			err = d.listenHostPorts(h)
+			if err != nil {
+				return err
+			}
 		}
 
 		// Open the roots of the writable shares before the guest can change them: with
@@ -356,14 +391,15 @@ func New(cl closer.Closer, spec Spec, logger *slog.Logger) (d *Daemon, err error
 	return d, err
 }
 
-// startPasst starts passt in its filtered network namespace and waits for its vhost-user
-// socket: first the sandbox (vmnet.SandboxCommand) in new user and network namespaces, which
-// installs the filter, then pasta, which joins its namespaces and connects them to the host
-// network. Once pasta configured the namespace, the daemon lets the sandbox add its routes
-// and start passt. passt ends with the sandbox, pasta once the namespace is gone. It
-// returns the sandbox, pasta and the host routes blocked at the start, the base of later
-// updates (hostRouteWatcher).
-func (d *Daemon) startPasst() (sandbox, pasta *helper, block []netip.Prefix, err error) {
+// startPasst starts inner (passt, or the egress proxy; name for messages) in its filtered
+// network namespace and waits for socket (passt: its vhost-user socket): first the sandbox
+// (vmnet.SandboxCommand) in new user and network namespaces, which installs the filter, then
+// pasta, which joins its namespaces and connects them to the host network. Once pasta
+// configured the namespace, the daemon lets the sandbox add its routes and start inner.
+// inner ends with the sandbox, pasta once the namespace is gone. It returns the sandbox,
+// pasta and the host routes blocked at the start, the base of later updates
+// (hostRouteWatcher).
+func (d *Daemon) startPasst(inner []string, socket, name string) (sandbox, pasta *helper, block []netip.Prefix, err error) {
 	if d.spec.PastaPIDFile == "" {
 		return nil, nil, nil, errors.New("daemon spec: no PID file for pasta")
 	}
@@ -396,7 +432,7 @@ func (d *Daemon) startPasst() (sandbox, pasta *helper, block []netip.Prefix, err
 		return a.Bits() - b.Bits()
 	})
 	d.logger.Info("network filter", "hostRoutes", block, "allow", allow)
-	argv, err := vmnet.SandboxCommand(self, d.spec.VM.PasstSocket, d.spec.NetfilterSocket, allow, block)
+	argv, err := vmnet.SandboxCommand(self, inner, d.spec.NetfilterSocket, allow, block)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -441,10 +477,10 @@ func (d *Daemon) startPasst() (sandbox, pasta *helper, block []netip.Prefix, err
 		stopBoth()
 		return nil, nil, nil, fmt.Errorf("signal the passt sandbox: %w", err)
 	}
-	err = sandbox.waitForFile(d.spec.VM.PasstSocket, socketWaitTimeout)
+	err = sandbox.waitForFile(socket, socketWaitTimeout)
 	if err != nil {
 		stopBoth()
-		return nil, nil, nil, fmt.Errorf("passt (network filter): %w", err)
+		return nil, nil, nil, fmt.Errorf("%s (network filter): %w", name, err)
 	}
 	return sandbox, pasta, block, nil
 }

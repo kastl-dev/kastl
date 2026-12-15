@@ -259,6 +259,17 @@ func (w *workspace) start(ctx context.Context, opts startOptions) (err error) {
 		return fmt.Errorf("stat root disk: %w", err)
 	}
 
+	// Before credential commands run (prepareEgress) and disks change: an old root disk
+	// only needs a rebuild.
+	info, err := w.imageInfo()
+	if err != nil {
+		return err
+	}
+	err = requireAgentLevel(info, neededAgentLevel(w.Cfg))
+	if err != nil {
+		return err
+	}
+
 	// Before sshHost: the host description carries the port to finishStart.
 	err = w.replaceBusySSHPort()
 	if err != nil {
@@ -278,12 +289,17 @@ func (w *workspace) start(ctx context.Context, opts startOptions) (err error) {
 		return err
 	}
 
-	hostPubKey, err := w.prepareDisks(ctx, host.User, shares, growDataDisk)
+	egressSetup, err := w.prepareEgress(ctx, stdinIsTerminal(), os.Stderr)
 	if err != nil {
 		return err
 	}
 
-	err = w.startDaemon(ctx, shares)
+	hostPubKey, err := w.prepareDisks(ctx, host.User, shares, growDataDisk, egressSetup)
+	if err != nil {
+		return err
+	}
+
+	err = w.startDaemon(ctx, shares, egressSetup)
 	if err != nil {
 		return err
 	}
@@ -331,7 +347,9 @@ func (w *workspace) finishStart(ctx context.Context, pid int, host sshcfg.Host, 
 // prepareDisks creates keys, the data disk and the seed disk. growDataDisk is the size the
 // user agreed to grow the data disk to (confirmDataDiskGrowth), 0 for none. It returns the
 // guest host public key.
-func (w *workspace) prepareDisks(ctx context.Context, user string, shares []vmfs.Share, growDataDisk int64) (string, error) {
+func (w *workspace) prepareDisks(
+	ctx context.Context, user string, shares []vmfs.Share, growDataDisk int64, egressSetup *egressSetup,
+) (string, error) {
 	clientPub, err := state.EnsureKey(w.Paths.ClientKey(), "kastl@"+w.ID)
 	if err != nil {
 		return "", err
@@ -378,21 +396,29 @@ func (w *workspace) prepareDisks(ctx context.Context, user string, shares []vmfs
 	}
 
 	timezone := hostTimezone()
-	err = w.Paths.WriteSeed(&seed.Seed{
+	cfgSeed := &seed.Seed{
 		Version:        seed.Version,
 		Hostname:       w.ID,
 		User:           user,
-		Env:            mergeEnv(info.Env, w.Cfg.Env),
+		Env:            mergeEnv(info.Env, envOverrides(w.Cfg.Env, egressSetup)),
 		HostKey:        string(hostKeyPEM),
 		AuthorizedKeys: append([]string{clientPub}, remoteKeys...),
-		Network:        w.Cfg.Network.InternetEnabled(),
+		Network:        w.Cfg.Network.InternetEnabled() && egressSetup == nil,
 		ForwardPorts:   w.Cfg.Network.ForwardPorts,
+		HostPorts:      w.Cfg.Network.HostPorts,
 		Mounts:         seedMounts(w.Cfg.Mounts, shares, gitsync.RepoName(w.Dir)),
 		RepoHomePath:   gitsync.GuestRelPath(gitsync.RepoName(w.Dir)),
 		MachineID:      machineID(w.ID),
 		Timezone:       timezone,
 		TimezoneData:   hostTimezoneData(timezone),
-	})
+	}
+	if egressSetup != nil {
+		cfgSeed.Egress = true
+		cfgSeed.EgressCA = egressSetup.CA
+		cfgSeed.Claude = egressSetup.Claude
+		cfgSeed.Registries = egressSetup.Registries
+	}
+	err = w.Paths.WriteSeed(cfgSeed)
 	if err != nil {
 		return "", err
 	}
@@ -617,7 +643,7 @@ func guestRepoTarget(repoName, target string) string {
 }
 
 // startDaemon writes the daemon spec, spawns the daemon and waits for the guest agent.
-func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share) error {
+func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egressSetup *egressSetup) error {
 	configuredKernel, err := w.Cfg.KernelPath(w.Dir)
 	if err != nil {
 		return fmt.Errorf("vm.kernel: %w", err)
@@ -688,7 +714,12 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share) error 
 		spec.VM.FS = append(spec.VM.FS, vm.FS{Tag: share.Tag, Socket: share.Socket})
 	}
 	if w.Cfg.Network.InternetEnabled() {
-		spec.VM.PasstSocket = w.Paths.PasstSocket()
+		if egressSetup != nil {
+			spec.Egress = egressSetup.Spec
+			spec.Credentials = egressSetup.Sources
+		} else {
+			spec.VM.PasstSocket = w.Paths.PasstSocket()
+		}
 		spec.NetfilterSocket = w.Paths.NetfilterSocket()
 		spec.PastaPIDFile = w.Paths.PastaPIDFile()
 		spec.AllowPrivate = w.Cfg.Network.AllowPrivate
@@ -704,6 +735,24 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share) error 
 	for _, port := range w.Cfg.Network.ForwardPorts {
 		spec.Forwards = append(spec.Forwards, daemon.Forward{HostPort: port, GuestPort: port})
 	}
+	for _, port := range w.Cfg.Network.HostPorts {
+		if slices.ContainsFunc(spec.Forwards, func(fwd daemon.Forward) bool { return fwd.HostPort == port }) {
+			return fmt.Errorf("network.hostPorts %d: kastl forwards this port into the VM itself", port)
+		}
+	}
+	if len(w.Cfg.Network.HostPorts) > 0 {
+		others, err := w.Roots.OtherVMPorts(w.ID)
+		if err != nil {
+			return fmt.Errorf("network.hostPorts: find the ports of other VMs: %w", err)
+		}
+		for _, port := range w.Cfg.Network.HostPorts {
+			if others[port] {
+				return fmt.Errorf("network.hostPorts %d: an SSH or forwarded port of another kastl VM", port)
+			}
+		}
+		spec.StateRoots = w.Roots // The daemon checks again per connection.
+	}
+	spec.HostPorts = w.Cfg.Network.HostPorts
 
 	specPath := w.Paths.DaemonSpec()
 	err = state.WriteJSON(specPath, spec)

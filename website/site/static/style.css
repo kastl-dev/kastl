@@ -167,6 +167,18 @@ img, svg { max-width: 100%; }
   color: var(--accent-strong); font-weight: 700; margin-bottom: 0.75rem;
 }
 
+/* How it works: one row per step, text next to its code. */
+.walkthrough { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.25rem; }
+.walk-step {
+  display: grid; grid-template-columns: 1fr 1.2fr; gap: 2rem; align-items: center;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: 1.5rem; box-shadow: var(--shadow); min-width: 0;
+}
+.walk-text { min-width: 0; }
+.walk-text h3 { margin: 0 0 0.5rem; font-size: 1.1rem; }
+.walk-text p { margin: 0; color: var(--muted); }
+.walk-step pre { margin: 0; font-size: 0.85rem; min-width: 0; }
+
 .checklist { list-style: none; margin: 0; padding: 0; display: grid; gap: 1rem; }
 .checklist li {
   position: relative; padding: 1rem 1.25rem 1rem 3rem;
@@ -287,6 +299,7 @@ pre:hover .copy, .copy:focus-visible { opacity: 1; }
 @media (max-width: 960px) {
   .hero { padding: 3rem 0; }
   .hero-inner, .split, .install-details { grid-template-columns: 1fr; gap: 2.5rem; }
+  .walk-step { grid-template-columns: 1fr; gap: 1rem; }
   .cards.three { grid-template-columns: repeat(2, 1fr); }
   .docs-layout { grid-template-columns: 1fr; gap: 1.5rem; padding-top: 1.5rem; }
   .docs-sidebar { position: static; max-height: none; overflow: visible; padding: 0; }

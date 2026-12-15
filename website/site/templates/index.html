@@ -21,7 +21,7 @@
       </div>
     </div>
     <div class="hero-terminal" aria-label="Example session">
-      <div class="terminal-bar"><span></span><span></span><span></span></div>
+      <div class="terminal-bar"><span></span><span></span><span></span><b>~/myproject</b></div>
       {{highlight "sh" `
 kastl start    # boot the VM, copy the repo
 kastl claude   # work in the VM
@@ -37,45 +37,54 @@ kastl merge    # review, then fast-forward
     <h2 id="how" class="section-title">How it works</h2>
     <p class="section-lead">Two files in your repository describe the VM. From there it takes one
       command to start it, and every change comes back through a review.</p>
-    <ol class="walkthrough">
-      <li class="walk-step">
-        <div class="walk-text">
-          <span class="step">1</span>
-          <h3>Add a <code>.kastl</code> folder</h3>
-          <p>kastl works on any Git repository with at least one commit. Everything it needs lives in
-            <code>.kastl/</code> next to your code and is versioned with it, so everyone on the project
-            gets the same VM.</p>
+    <ol class="timeline">
+      <li class="timeline-step">
+        <div class="timeline-text">
+          <h3><span class="step">1</span>Add a <code>.kastl</code> folder</h3>
+          <p>kastl works on any Git repository with at least one commit. Create <code>.kastl/</code>
+            next to your code: it holds two files and is versioned with the project, so everyone
+            working on it gets the same VM.</p>
         </div>
-        {{highlight "sh" `
-cd myproject
-mkdir .kastl
+        <div class="window">
+          <div class="window-bar"><span></span><span></span><span></span><b>myproject/</b></div>
+          {{highlight "text" `
+myproject/
+├── .kastl/
+│   ├── Containerfile    # the VM
+│   └── config.yaml      # its settings
+├── src/
+└── …
 `}}
-      </li>
-      <li class="walk-step">
-        <div class="walk-text">
-          <span class="step">2</span>
-          <h3>Describe the VM in a Containerfile</h3>
-          <p><code>.kastl/Containerfile</code> is your VM: any base image, your toolchain, a login user.
-            kastl builds it with podman and boots it as the VM's root disk. It only needs
-            <code>openssh-server</code> and <code>git</code>; kastl brings its own init.</p>
         </div>
-        {{highlight "docker" `
+      </li>
+      <li class="timeline-step">
+        <div class="timeline-text">
+          <h3><span class="step">2</span>The Containerfile is your VM</h3>
+          <p>Any base image, your toolchain, a login user. kastl builds it with podman and boots it as
+            the VM's root disk. It only needs <code>openssh-server</code> and <code>git</code>; kastl
+            brings its own init. Add <code>podman</code> to run containers in the VM.</p>
+        </div>
+        <div class="window">
+          <div class="window-bar"><span></span><span></span><span></span><b>.kastl/Containerfile</b></div>
+          {{highlight "docker" `
 FROM docker.io/library/alpine:3.24
 RUN apk add --no-cache openssh-server git \
         go nodejs npm \
     && adduser -D -s /bin/sh dev
 USER dev
 `}}
-      </li>
-      <li class="walk-step">
-        <div class="walk-text">
-          <span class="step">3</span>
-          <h3>Configure it in <code>config.yaml</code></h3>
-          <p><code>.kastl/config.yaml</code> names the project and sets what it needs: CPUs, memory,
-            ports forwarded to the host, setup commands, folders shared with the host. Only
-            <code>name</code> is required. <a href="/docs/config/">All options</a>.</p>
         </div>
-        {{highlight "yaml" `
+      </li>
+      <li class="timeline-step">
+        <div class="timeline-text">
+          <h3><span class="step">3</span>Configure it</h3>
+          <p><code>config.yaml</code> names the project and sets what it needs: CPUs, memory, ports
+            forwarded to the host, setup commands, folders shared with the host. Only
+            <code>name</code> is required. <a href="/docs/config/">All options</a></p>
+        </div>
+        <div class="window">
+          <div class="window-bar"><span></span><span></span><span></span><b>.kastl/config.yaml</b></div>
+          {{highlight "yaml" `
 name: myproject
 vm:
   cpus: 4
@@ -86,45 +95,52 @@ network:
 run:
   onCreate: [npm, ci]
 `}}
+        </div>
       </li>
-      <li class="walk-step">
-        <div class="walk-text">
-          <span class="step">4</span>
-          <h3>Start</h3>
+      <li class="timeline-step">
+        <div class="timeline-text">
+          <h3><span class="step">4</span>Start</h3>
           <p>Commit <code>.kastl/</code>, then <code>kastl start</code> builds the root disk, boots the
             VM and copies the checked out branch into it. Uncommitted changes stay on the host.</p>
         </div>
-        {{highlight "sh" `
+        <div class="window">
+          <div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+          {{highlight "sh" `
 git add .kastl
 git commit -m "Add the kastl VM"
 kastl start
 `}}
+        </div>
       </li>
-      <li class="walk-step">
-        <div class="walk-text">
-          <span class="step">5</span>
-          <h3>Work in the VM</h3>
+      <li class="timeline-step">
+        <div class="timeline-text">
+          <h3><span class="step">5</span>Work in the VM</h3>
           <p>Open a shell, connect Zed over SSH or run Claude Code in a tmux session that survives
             disconnects. The VM has no credentials and reaches the internet only, not your network.</p>
         </div>
-        {{highlight "sh" `
+        <div class="window">
+          <div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+          {{highlight "sh" `
 kastl shell    # a shell in the VM
 kastl zed      # Zed, connected over SSH
 kastl claude   # Claude Code in tmux
 `}}
+        </div>
       </li>
-      <li class="walk-step">
-        <div class="walk-text">
-          <span class="step">6</span>
-          <h3>Review &amp; merge</h3>
+      <li class="timeline-step">
+        <div class="timeline-text">
+          <h3><span class="step">6</span>Review &amp; merge</h3>
           <p>The VM never pushes anywhere. <code>kastl merge</code> shows its commits in a review UI;
             files that run on the host are marked ⚠ and lock the merge until reviewed. Then it
             fast-forwards your branch.</p>
         </div>
-        {{highlight "sh" `
+        <div class="window">
+          <div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+          {{highlight "sh" `
 kastl fetch    # the VM's commits, as vm/<branch>
 kastl merge    # review, then fast-forward
 `}}
+        </div>
       </li>
     </ol>
   </div>
@@ -163,7 +179,7 @@ kastl merge    # review, then fast-forward
 <section class="section features" aria-labelledby="features">
   <div class="wrap">
     <h2 id="features" class="section-title">One binary, everything inside</h2>
-    <div class="cards three">
+    <div class="cards four">
       <div class="card">
         <h3>Rootless</h3>
         <p>VMs, images, networking and mounts run as your user. cloud-hypervisor, the guest kernel and

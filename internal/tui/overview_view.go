@@ -81,6 +81,8 @@ func (o *Overview) render() string {
 		body, _, _ = o.cancelDialog()
 	case o.stop != nil:
 		body, _, _ = o.stopDialog()
+	case o.follow != nil:
+		body, _, _ = o.followDialog()
 	case o.restart != nil:
 		body, _, _ = o.restartDialog()
 	case o.pick != nil:
@@ -237,6 +239,26 @@ func (o *Overview) stopDialog() (string, []button, int) {
 	body = append(body, o.syncNotes(o.infos[o.stop.vm])...)
 	return dialog("Stop · "+o.stop.vm, body,
 		[]button{{key: "y", label: "Stop", action: actConfirm}, {key: "n", label: "Keep running", action: actCancel}},
+		o.width, o.height-2, 1, o.pal)
+}
+
+// followDialog renders the question after merging another VM branch into the current host
+// branch and returns it with its buttons and their row.
+func (o *Overview) followDialog() (string, []button, int) {
+	prompt := o.follow
+	accent := lipgloss.NewStyle().Foreground(o.pal.accent).Bold(true)
+	branch, into := termsafe.Line(prompt.branch), termsafe.Line(prompt.into) // The VM names its branch.
+	body := []string{
+		"Merged " + accent.Render(termsafe.Line("vm/"+prompt.branch)) + " into " + accent.Render(into) + ".",
+		"If the VM goes on working on " + accent.Render(branch) + ", its next commits land on a branch the host",
+		"does not have again. Push " + accent.Render(into) + " into the VM and switch the VM to it?",
+		lipgloss.NewStyle().Foreground(o.pal.dim).Render(
+			"Only if the VM has no uncommitted changes and nothing but merged commits on its branch."),
+		lipgloss.NewStyle().Foreground(o.pal.dim).Render(
+			branch + " stays in the VM; later: kastl push --switch"),
+	}
+	return dialog("VM branch · "+prompt.vm, body,
+		[]button{{key: "y", label: "Push and switch", action: actConfirm}, {key: "n", label: "Not now", action: actCancel}},
 		o.width, o.height-2, 1, o.pal)
 }
 
@@ -1034,6 +1056,8 @@ func (o *Overview) overviewHelp() []string {
 		"          a cancel the running start, build, fetch, push or zed (like Ctrl-C)",
 		"          stopped VM: b build (options: no cache, pull) · D destroy (option: start fresh)",
 		" Git      p push (current branch) · f fetch · m / enter: fetch, review and merge",
+		"          after merging a VM branch the host has no branch for: asks to push the host branch",
+		"          and switch the VM to it (kastl push --switch; only if the VM loses nothing)",
 		"          P git push of the host branch to its upstream (origin), after confirmation, on the terminal",
 		"          list: ✎ uncommitted changes in the VM · ✎h on the host (p and P push commits only)",
 		"          ↓? VM commits not fetched yet (f) · ↓n fetched VM commits to review (m)",

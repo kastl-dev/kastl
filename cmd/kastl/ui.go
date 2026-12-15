@@ -256,7 +256,7 @@ func (b uiBackend) Command(action string, vm *inventory.VM) (*exec.Cmd, error) {
 		}
 		return cmd, nil
 	case tui.ActionStart, tui.ActionStop, tui.ActionRestart, tui.ActionRecreate,
-		tui.ActionFetch, tui.ActionPush, tui.ActionZed, tui.ActionClaude, tui.ActionConfig:
+		tui.ActionFetch, tui.ActionPush, tui.ActionPushSwitch, tui.ActionZed, tui.ActionClaude, tui.ActionConfig:
 		if vm.Workspace == "" {
 			return nil, fmt.Errorf("VM %s has no project folder", vm.Name)
 		}
@@ -266,6 +266,8 @@ func (b uiBackend) Command(action string, vm *inventory.VM) (*exec.Cmd, error) {
 			args = []string{"config", "edit"}
 		case tui.ActionRecreate:
 			args = []string{"destroy", "-f", "--" + flagRecreate}
+		case tui.ActionPushSwitch:
+			args = []string{"push", "--" + flagSwitch}
 		default:
 			args = []string{action}
 		}
@@ -398,9 +400,9 @@ func (b uiBackend) StartCommand(vm inventory.VM, opts tui.StartOptions) (*exec.C
 }
 
 // Review implements tui.Backend.
-func (uiBackend) Review(vm inventory.VM, branch string) (review.Source, string, func(context.Context) error, error) {
+func (uiBackend) Review(vm inventory.VM, branch string) (tui.ReviewPlan, error) {
 	if vm.Workspace == "" {
-		return review.Source{}, "", nil, fmt.Errorf("VM %s has no project folder", vm.Name)
+		return tui.ReviewPlan{}, fmt.Errorf("VM %s has no project folder", vm.Name)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
@@ -409,24 +411,24 @@ func (uiBackend) Review(vm inventory.VM, branch string) (review.Source, string, 
 	repo := gitsync.Repo{Dir: vm.Workspace}
 	current, err := repo.CurrentBranch(ctx)
 	if err != nil {
-		return review.Source{}, "", nil, err
+		return tui.ReviewPlan{}, err
 	}
 	if branch == "" {
 		branch = reviewBranch(ctx, repo, current)
 	} else if branch != current && repo.HasLocalBranch(ctx, branch) {
 		// Chosen before the fetch; the host may have created the branch meanwhile. Its VM
 		// commits belong on it, not on the current branch.
-		return review.Source{}, "", nil, fmt.Errorf("the host has a branch %s now: git switch %s, then review",
+		return tui.ReviewPlan{}, fmt.Errorf("the host has a branch %s now: git switch %s, then review",
 			termsafe.Line(branch), termsafe.Line(branch))
 	}
 	if !repo.HasRemoteBranch(ctx, branch) {
-		return review.Source{}, "", nil, fmt.Errorf("%s not found in the VM", displayRef(branch))
+		return tui.ReviewPlan{}, fmt.Errorf("%s not found in the VM", displayRef(branch))
 	}
 
 	// Pin the reviewed range: the merge must not pick up commits fetched after the review started.
 	base, head, err := pinReview(ctx, repo, branch)
 	if err != nil {
-		return review.Source{}, "", nil, err
+		return tui.ReviewPlan{}, err
 	}
 
 	src := review.Source{Dir: vm.Workspace, Base: base, Head: head, SensitivePaths: projectSensitivePaths(vm.Workspace)}
@@ -434,7 +436,7 @@ func (uiBackend) Review(vm inventory.VM, branch string) (review.Source, string, 
 		return repo.MergeFastForward(ctx, current, base, head)
 	}
 	title := fmt.Sprintf("%s · %s ← %s (%s)", vm.Name, termsafe.Line(current), displayRef(branch), shortHash(head))
-	return src, title, merge, nil
+	return tui.ReviewPlan{Source: src, Title: title, Branch: branch, Into: current, Merge: merge}, nil
 }
 
 // uiMaxOtherBranches bounds the VM branches the UI checks for commits only in the VM on
@@ -444,8 +446,13 @@ const uiMaxOtherBranches = 8
 // otherVMBranches returns the fetched VM branches other than current with commits only
 // in the VM, and the number of VM branches not checked.
 func otherVMBranches(ctx context.Context, repo gitsync.Repo, current string) ([]tui.BranchCommits, int, error) {
+	return otherVMBranchesUpTo(ctx, repo, current, uiMaxOtherBranches)
+}
+
+// otherVMBranchesUpTo is otherVMBranches checking at most limit VM branches besides current.
+func otherVMBranchesUpTo(ctx context.Context, repo gitsync.Repo, current string, limit int) ([]tui.BranchCommits, int, error) {
 	// NewInVM checks current first; it is not counted against the limit of the others.
-	found, unchecked, err := repo.NewInVM(ctx, current, uiMaxOtherBranches+1)
+	found, unchecked, err := repo.NewInVM(ctx, current, limit+1)
 	if err != nil {
 		return nil, 0, err
 	}

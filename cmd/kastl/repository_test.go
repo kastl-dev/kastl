@@ -202,10 +202,12 @@ func TestGuestBranchNote(t *testing.T) {
 	assert.Contains(t, note, "the VM has branch dev checked out")
 	assert.Contains(t, note, "'git switch main'")
 	assert.Contains(t, note, "'kastl push dev'")
+	assert.Contains(t, note, "'kastl push --switch main'")
 
 	note = guestBranchNote("dev", []string{"main"}, false)
 	assert.Contains(t, note, "which the host does not have")
 	assert.Contains(t, note, "'kastl merge dev'")
+	assert.Contains(t, note, "'kastl push --switch main'")
 	assert.Contains(t, note, "'git switch main'")
 
 	note = guestBranchNote("x\x1b]52;c;AAAA\x07", []string{"main"}, false)

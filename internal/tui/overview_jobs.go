@@ -68,7 +68,7 @@ type job struct {
 // finished by the VM daemon anyway.
 func cancelable(action string) bool {
 	switch action {
-	case ActionStart, ActionBuild, ActionFetch, ActionPush, ActionZed:
+	case ActionStart, ActionBuild, ActionFetch, ActionPush, ActionPushSwitch, ActionZed:
 		return true
 	}
 	return false
@@ -145,7 +145,7 @@ func progressLabel(action string) string {
 		return "building…"
 	case ActionFetch:
 		return "fetching…"
-	case ActionPush:
+	case ActionPush, ActionPushSwitch:
 		return "pushing…"
 	case ActionZed:
 		return "opening Zed…"

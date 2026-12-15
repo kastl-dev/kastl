@@ -114,13 +114,17 @@ func (f *fakeBackend) StartCommand(vm inventory.VM, opts StartOptions) (*exec.Cm
 	return exec.Command("sh", "-c", "echo starting"), nil
 }
 
-func (f *fakeBackend) Review(_ inventory.VM, branch string) (review.Source, string, func(context.Context) error, error) {
+func (f *fakeBackend) Review(_ inventory.VM, branch string) (ReviewPlan, error) {
 	f.reviewed = append(f.reviewed, branch)
 	if f.repo == "" {
-		return review.Source{}, "", nil, errors.New("no repo")
+		return ReviewPlan{}, errors.New("no repo")
 	}
-	return review.Source{Dir: f.repo, Base: "HEAD", Head: "vm"}, "proj · main ← vm",
-		func(ctx context.Context) error { f.merged, f.mergeCtx = true, ctx; return nil }, nil
+	if branch == "" {
+		branch = "main"
+	}
+	return ReviewPlan{Source: review.Source{Dir: f.repo, Base: "HEAD", Head: "vm"}, Title: "proj · main ← vm",
+		Branch: branch, Into: "main",
+		Merge: func(ctx context.Context) error { f.merged, f.mergeCtx = true, ctx; return nil }}, nil
 }
 
 func newFakeInventory(t *testing.T) *inventory.Inventory {

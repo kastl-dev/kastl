@@ -1348,12 +1348,15 @@ func testOtherVMBranch(t *testing.T, p *project) {
 	assert.NotContains(t, out, "VM first on kastl", "merged into "+main+" already")
 	assert.Contains(t, out, "fast-forward "+main+" to it with 'kastl merge e2e-wip'")
 
+	// Without a branch argument merge takes the only VM branch with new commits, and
+	// tells how to bring the VM back to the host's branch.
+	out = p.Kastl("merge", "-y")
+	assert.Contains(t, out, "Nothing new on vm/"+main+"; taking vm/e2e-wip")
+	assert.Contains(t, out, "'kastl push --switch' pushes "+main+" and switches the VM to it")
+	assert.Equal(t, "VM second on kastl", p.Git("log", "-1", "--format=%s"))
 	out = p.Kastl("merge", "-y")
 	assert.Contains(t, out, main+" is up to date with vm/"+main)
-	assert.Contains(t, out, "Other VM branches have commits only in the VM:")
-
-	p.Kastl("merge", "-y", "e2e-wip")
-	assert.Equal(t, "VM second on kastl", p.Git("log", "-1", "--format=%s"))
+	assert.NotContains(t, out, "Other VM branches", "nothing left on e2e-wip")
 
 	// Both sides move on: no fast-forward until the VM rebases onto host/<main>.
 	p.Exec("git commit -q --allow-empty -m 'VM third on kastl'")
@@ -1368,8 +1371,28 @@ func testOtherVMBranch(t *testing.T, p *project) {
 	assert.Equal(t, "VM third on kastl", p.Git("log", "-1", "--format=%s"))
 
 	// Back to the start: the VM on the host's main branch, nothing left to review.
-	p.Kastl("push")
-	p.Exec("git switch -q " + main + " && git branch -q -D e2e-wip")
+	// push --switch takes it there, but never over uncommitted work or unmerged commits.
+	p.Exec("echo scratch >> README.md")
+	out, err := p.KastlErr("push", "--switch")
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, out, "the VM was not switched: it has uncommitted changes on e2e-wip")
+	assert.Equal(t, "e2e-wip", p.Exec("git branch --show-current"))
+	// An untracked file is not in the way: a switch leaves it alone.
+	p.Exec("git checkout -q README.md && echo scratch > e2e-scratch.txt && git commit -q --allow-empty -m 'VM fourth on kastl'")
+	out, err = p.KastlErr("push", "--switch")
+	require.Error(t, err, "%s", out)
+	assert.Contains(t, out, "its branch e2e-wip has commits that "+main+" lacks")
+	assert.Equal(t, "e2e-wip", p.Exec("git branch --show-current"))
+	p.Kastl("merge", "-y")
+	assert.Equal(t, "VM fourth on kastl", p.Git("log", "-1", "--format=%s"))
+
+	out = p.Kastl("push", "--switch")
+	assert.Contains(t, out, "The VM switched from e2e-wip to "+main+" (e2e-wip is kept in the VM).")
+	assert.Equal(t, main, p.Exec("git branch --show-current"))
+	out = p.Kastl("push", "--switch")
+	assert.Contains(t, out, "The VM has "+main+" checked out.")
+	assert.Equal(t, "scratch", p.Exec("cat e2e-scratch.txt && rm e2e-scratch.txt"))
+	p.Exec("git branch -q -d e2e-wip")
 	out = p.Kastl("fetch")
 	assert.NotContains(t, out, "only in the VM")
 	assert.Equal(t, p.Git("rev-parse", "HEAD"), p.Exec("git rev-parse HEAD"))

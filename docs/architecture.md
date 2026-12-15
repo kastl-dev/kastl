@@ -333,6 +333,15 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
 - After a successful `kastl push`, a note if the VM has another branch checked out than the pushed
   ones (`gitsync.Repo.GuestBranch`: `git ls-remote --symref vm HEAD`, current unlike `vm/HEAD`;
   `guestBranchNote`, with other advice if the host has no branch of that name).
+  `kastl push --switch [branch]` checks the one pushed host branch out in the VM instead
+  (`switchTarget`; not with `--force`): `switchGuestScript` runs over SSH in the VM repository and
+  switches only if the VM has a branch checked out, `git status --porcelain --untracked-files=no`
+  is empty and `HEAD` is an ancestor of the pushed branch, so no commit and no change gets hidden
+  (untracked files stay; git refuses the switch if the branch would overwrite one); the VM's
+  branch is never deleted. It answers one word plus the branch the VM had
+  (untrusted, `guestSwitchResult` → termsafe); every answer but "switched" and "already on it" is
+  an error after the successful push. Running it again after a switch is a no-op (`sshGuest.Run`
+  may retry).
 - `kastl push`: host commits → VM, then the host tags on the pushed local branches (also at the
   first copy; `gitsync.Repo.pushTags`: `git push --porcelain --no-verify` (the pre-push hook ran for
   the branch push already) without `+`, batches of 500, only tags whose commits the branches carry
@@ -362,6 +371,15 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
   the branch the VM still works on; if that branch does not contain HEAD (`Repo.FastForwards`), it
   says to rebase onto host/<current>. `log`/`diff`/`merge` without a branch argument add the same
   hint when `vm/<current>` has nothing new or does not exist (`otherBranchesHint`).
+  `kastl merge` without a branch argument takes the same branch as `m` in the UI when there is
+  exactly one choice (`soleMergeBranch`: `tui.VMInfo.MergeCandidates` over at most 50 VM branches,
+  none unchecked): nothing new on `vm/<current>`, one VM branch without a host branch of its name
+  that contains HEAD. It prints which branch it took before the summary or review; with several
+  candidates the hint stays and the user names one. After merging a VM branch into a host branch
+  of another name while the VM runs and still has that branch checked out (`GuestBranch`),
+  `followMerge` asks whether to push the host branch and switch the VM (`pushAndSwitch`, the same
+  as `kastl push --switch`); with `-y` or a declined question it prints the command. A failed
+  push or switch there is reported, the merge stays successful.
 - `kastl fetch` / `log` / `diff` / `merge`: review VM commits (`HEAD..vm/<branch>`), merge with
   fast-forward only. The merge warns about host-sensitive files (`.kastl/`, Taskfile, Makefile,
   scripts, `.envrc`, CI, editor settings, `.git*`, `go.mod`, `package.json`, `third_party/`,
@@ -642,7 +660,11 @@ and emits fsnotify events) on the directory opened below the share root without 
   a host branch of its name that fast-forwards (diverged ones say to rebase):
   `VMInfo.MergeCandidates`; with several it asks which (`pickPrompt`: arrows, 1–9, enter) before the
   fetch, with one it takes it, and the backend checks the choice again after the fetch:
-  `uiBackend.Review(vm, branch)`, default `VMInfo.ReviewBranch`), ↑n/↑new to push into the VM, ↑tag
+  `uiBackend.Review(vm, branch)`, default `VMInfo.ReviewBranch`; after merging a VM branch into a
+  host branch of another name (`ReviewPlan.Branch`/`Into`) of a running VM, `followPrompt` asks
+  whether to run `kastl push --switch` as a job (`ActionPushSwitch`; a status hint instead while
+  another dialog, a review or a job of the VM is open, as the merge ends at any time)),
+  ↑n/↑new to push into the VM, ↑tag
   host tags on the current branch the VM lacks (`gitsync.CompareTags` against the guest's reported
   tags; tags the VM has pointing elsewhere are no badge but a ⚠ in [2], since a push keeps them;
   unknown, so no badge, if the agent reports none; current right after `kastl push`, which refreshes

@@ -41,6 +41,8 @@ func registerSync(app *grumble.App) {
 		Flags: func(f *grumble.Flags) {
 			f.Bool("f", flagForce, false, "recreate the VM repository from the host, like a new 'kastl start'")
 			f.Bool("y", flagYes, false, "do not ask for confirmation (with --force)")
+			f.Bool("s", flagSwitch, false, "also check the pushed branch out in the VM, if the VM has no uncommitted changes "+
+				"and its branch is merged (that branch is kept)")
 		},
 		Run: func(c *grumble.Context) error {
 			ws, host, _, err := loadRunning(vmFlag(c))
@@ -61,6 +63,13 @@ func registerSync(app *grumble.App) {
 			defer refreshGuestRepoStatus(ctx, ws)
 
 			branches := c.Args.StringList("branches")
+			switchTo := ""
+			if c.Flags.Bool(flagSwitch) {
+				switchTo, err = switchTarget(ctx, repo, branches, c.Flags.Bool(flagForce))
+				if err != nil {
+					return err
+				}
+			}
 			if c.Flags.Bool(flagForce) {
 				err = ws.recreateGuestRepo(ctx, host, c.Flags.Bool(flagYes))
 				if err != nil || len(branches) == 0 {
@@ -70,6 +79,9 @@ func registerSync(app *grumble.App) {
 			err = repo.Push(ctx, branches)
 			if err != nil {
 				return err
+			}
+			if switchTo != "" {
+				return ws.switchGuest(ctx, host, switchTo)
 			}
 			noteGuestBranch(ctx, repo, branches)
 			return nil
@@ -146,13 +158,15 @@ func guestBranchNote(guest string, pushed []string, onHost bool) string {
 	target := termsafe.Line(pushed[0])
 	if onHost {
 		return fmt.Sprintf("Note: the VM has branch %s checked out, so it keeps working there; the pushed %s is in the VM "+
-			"repository but not checked out. Switch the VM with 'git switch %s' ('kastl shell'), or push %s with 'kastl push %s'.",
-			name, target, target, name, name)
+			"repository but not checked out. Switch the VM with 'kastl push --switch %s' (if %s is merged into it and the VM "+
+			"has no uncommitted changes) or 'git switch %s' ('kastl shell'), or push %s with 'kastl push %s'.",
+			name, target, target, name, target, name, name)
 	}
 	return fmt.Sprintf("Note: the VM has branch %s checked out, which the host does not have (merged and deleted?), "+
 		"so it keeps working there; the pushed %s is not checked out in the VM. 'kastl fetch' shows commits on %s that the "+
-		"host lacks ('kastl merge %s' takes them); then switch the VM with 'git switch %s' ('kastl shell').",
-		name, target, displayRef(guest), name, target)
+		"host lacks ('kastl merge %s' takes them); then switch the VM with 'kastl push --switch %s', or with "+
+		"'git switch %s' ('kastl shell').",
+		name, target, displayRef(guest), name, target, target)
 }
 
 // Limits of what 'kastl fetch' and the hints list: the VM chooses the number of branches
@@ -398,6 +412,18 @@ func (w *workspace) merge(ctx context.Context, branchArg string, yes, interactiv
 	if err != nil {
 		return err
 	}
+	// Without an argument and with nothing new on vm/<current>, the one VM branch that
+	// can be merged is meant, like m in 'kastl ui': the VM often works on a branch the
+	// host does not have. It is named here, in the summary and in the confirmation.
+	sole := ""
+	if branchArg == "" {
+		sole = soleMergeBranch(ctx, repo, current)
+	}
+	if sole != "" {
+		fmt.Printf("Nothing new on %s; taking %s, the only VM branch with commits the host lacks (the host has no branch %s).\n",
+			displayRef(current), displayRef(sole), termsafe.Line(sole))
+		branchArg = sole
+	}
 	branch, err := resolveVMBranch(ctx, repo, branchArg)
 	if err != nil {
 		return err
@@ -425,7 +451,12 @@ func (w *workspace) merge(ctx context.Context, branchArg string, yes, interactiv
 	}
 
 	if interactive {
-		return reviewAndMerge(ctx, repo, w.Dir, current, branch, base, head)
+		merged, err := reviewAndMerge(ctx, repo, w.Dir, current, branch, base, head)
+		if err != nil || !merged {
+			return err
+		}
+		w.followMerge(ctx, repo, current, branch, true)
+		return nil
 	}
 
 	// The files and what makes them sensitive come from the same source as in the
@@ -464,6 +495,8 @@ func (w *workspace) merge(ctx context.Context, branchArg string, yes, interactiv
 		return err
 	}
 	fmt.Printf("Merged. Push from the host as usual, e.g. 'git push'.\n")
+	// With -y nothing is asked: the hint names the command.
+	w.followMerge(ctx, repo, current, branch, !yes)
 	return nil
 }
 
@@ -639,30 +672,30 @@ func page(ctx context.Context, dir, text string) error {
 }
 
 // reviewAndMerge shows the interactive review of base..head and fast-forwards to head
-// if the user confirms.
-func reviewAndMerge(ctx context.Context, repo gitsync.Repo, dir, current, branch, base, head string) error {
+// if the user confirms. It reports whether it merged.
+func reviewAndMerge(ctx context.Context, repo gitsync.Repo, dir, current, branch, base, head string) (bool, error) {
 	ref := displayRef(branch)
 	model, err := tui.NewMergeReview(review.Source{Dir: dir, Base: base, Head: head, SensitivePaths: projectSensitivePaths(dir)},
 		fmt.Sprintf("merge · %s ← %s (%s)", current, ref, shortHash(head)))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	merge, err := tui.Run(model)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !merge {
 		fmt.Println("Not merged.")
-		return nil
+		return false, nil
 	}
 
 	err = repo.MergeFastForward(ctx, current, base, head)
 	if err != nil {
-		return err
+		return false, err
 	}
 	fmt.Printf("Merged %s into %s. Push from the host as usual, e.g. 'git push'.\n", ref, current)
-	return nil
+	return true, nil
 }
 
 // recreateGuestRepo replaces the repository in the VM with a fresh copy of the host

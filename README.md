@@ -89,6 +89,7 @@ kastl ssh-config             # SSH config of the VM
 
 # Repository
 kastl push [--force] [branch...]  # host commits (and tags) into the VM; --force recreates it
+kastl push --switch [branch] # … and check the branch out in the VM (clean, merged VM branch only)
 kastl fetch                  # VM commits into vm/<branch>, lists new ones on every branch
 kastl log | diff [branch]    # review what exists only in the VM
 kastl merge [branch]         # review UI (space: seen, A: all seen, m: merge), fast-forward

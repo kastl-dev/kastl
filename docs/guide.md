@@ -60,6 +60,12 @@ kastl exec -v myproj -- go test ./...
 with the host's tags on those branches. A tag that exists in the VM under the same name but points
 elsewhere is never replaced.
 
+A push updates the VM repository, but the VM keeps the branch it has checked out. `kastl push
+--switch [branch]` also checks the pushed branch out in the VM, if nothing gets lost or hidden by
+that: the VM has no uncommitted changes to tracked files and every commit of its branch is in the
+pushed one. Otherwise it says why not and leaves the VM as it is. Untracked files and the branch the
+VM worked on stay as they are.
+
 `kastl push --force [-y]` recreates the VM repository from the host, like a new `kastl start`. It
 first shows VM-only commits and uncommitted changes, and backs the commits up (see
 [Backups](#backups)).
@@ -83,6 +89,16 @@ keeps working on whatever branch it has checked out, even after you merged and d
 on the host. `kastl fetch` lists new commits on every VM branch and says how to merge each one,
 e.g. `kastl merge dev` while the host is on `main`. In `kastl ui`, `m` offers such branches too and
 asks which one to review if there are several.
+
+Without a branch, `kastl merge` takes `vm/<current branch>`. If that has nothing new and exactly one
+VM branch has commits the host lacks, the host has no branch of that name and the current branch can
+be fast-forwarded to it, `kastl merge` takes that branch instead and says so, in the summary and in
+the confirmation. With several such branches it lists them and you name one.
+
+After merging a VM branch into a host branch of another name, the VM still works on its branch, so
+its next commits would land there again. `kastl merge` and `kastl ui` then ask whether to push the
+host branch and switch the VM to it (`kastl push --switch`, see
+[Pushing host commits](#pushing-host-commits)); with `-y`, `kastl merge` only names the command.
 
 ### Diverged branches
 

@@ -43,8 +43,11 @@ const (
 	ActionBuild    = "build"
 	ActionFetch    = "fetch"
 	ActionPush     = "push"
-	ActionZed      = "zed"
-	ActionShell    = "shell"
+	// ActionPushSwitch pushes the current host branch and checks it out in the VM
+	// (kastl push --switch), offered after merging another VM branch into it.
+	ActionPushSwitch = "push --switch"
+	ActionZed        = "zed"
+	ActionShell      = "shell"
 	// ActionClaude runs Claude Code in the VM repository (kastl claude), like a shell.
 	ActionClaude = "claude"
 	ActionConfig = "config"
@@ -101,7 +104,19 @@ type Backend interface {
 	// Review returns the review source for the VM's project (after a fetch) of the VM branch
 	// branch, or of VMInfo.ReviewBranch if branch is "", and a function that fast-forwards
 	// the current host branch to the reviewed commits.
-	Review(vm inventory.VM, branch string) (src review.Source, title string, merge func(context.Context) error, err error)
+	Review(vm inventory.VM, branch string) (ReviewPlan, error)
+}
+
+// ReviewPlan is a merge review prepared by Backend.Review.
+type ReviewPlan struct {
+	// Source reads the commits and files to review, Title heads the review.
+	Source review.Source
+	Title  string
+	// Branch is the VM branch under review (untrusted), Into the host branch it is merged
+	// into. They differ when the VM works on a branch the host does not have.
+	Branch, Into string
+	// Merge fast-forwards Into to the reviewed commits.
+	Merge func(context.Context) error
 }
 
 // VMInfo holds facts about a VM beyond the inventory, shown in the list and the details.
@@ -312,7 +327,9 @@ type (
 		note      string
 		review    *MergeReview
 		merge     func(context.Context) error
-		err       error
+		// branch is the VM branch under review, into the host branch it is merged into.
+		branch, into string
+		err          error
 		// keys is keyPresses when the review was requested.
 		keys int
 		// readyAt is when the review was set aside as pending (see showReview).
@@ -333,7 +350,9 @@ type (
 	}
 	mergeDoneMsg struct {
 		key string
-		err error
+		// branch is the merged VM branch, into the host branch (see ReviewPlan).
+		branch, into string
+		err          error
 	}
 	// killJobMsg escalates the cancellation of job, if it still runs under key.
 	killJobMsg struct {
@@ -346,6 +365,14 @@ type (
 // in it.
 type stopPrompt struct {
 	vm string
+}
+
+// followPrompt is the open question after merging the VM branch branch (untrusted) into
+// another host branch into: push into and switch the VM to it, so its next commits do not
+// land on a branch the host does not have again.
+type followPrompt struct {
+	vm           string
+	branch, into string
 }
 
 // pickPrompt asks which VM branch m reviews and merges into the current host branch, if
@@ -469,6 +496,7 @@ type Overview struct {
 	stop             *stopPrompt
 	restart          *restartPrompt
 	pick             *pickPrompt
+	follow           *followPrompt
 	// exec suspends the UI and runs a command on its terminal (tea.Exec; replaced in tests).
 	exec     func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
 	status   string
@@ -680,6 +708,9 @@ func (o *Overview) update(msg tea.Msg) tea.Cmd {
 		if o.quitDone() {
 			return tea.Quit
 		}
+		if msg.err == nil {
+			o.askFollow(msg)
+		}
 		return o.scan()
 	case tea.MouseClickMsg:
 		if msg.Button == tea.MouseLeft {
@@ -734,7 +765,7 @@ func (o *Overview) handleKey(key string) tea.Cmd {
 	if o.pick != nil {
 		return o.pickKey(key)
 	}
-	if o.gitPush != nil || o.cancel != nil || o.stop != nil || o.confirmQuit {
+	if o.gitPush != nil || o.cancel != nil || o.stop != nil || o.follow != nil || o.confirmQuit {
 		return o.confirmKey(key)
 	}
 	if o.confirmPrune {
@@ -877,6 +908,9 @@ func (o *Overview) do(action string) tea.Cmd {
 		if o.stop != nil {
 			return o.confirmStop()
 		}
+		if o.follow != nil {
+			return o.confirmFollow()
+		}
 		o.confirmPrune = false
 		return o.startJob(hostKey, ActionPrune, nil, nil)
 	case actCancel:
@@ -923,6 +957,11 @@ func (o *Overview) do(action string) tea.Cmd {
 		if o.stop != nil {
 			o.stop = nil
 			o.setStatus("stop cancelled")
+			return nil
+		}
+		if o.follow != nil {
+			o.setStatus(followHint(o.follow.into))
+			o.follow = nil
 			return nil
 		}
 		o.confirmPrune = false
@@ -1267,7 +1306,7 @@ func (o *Overview) takePendingReview(vm inventory.VM) (reviewReadyMsg, bool) {
 // shows, so that a review loaded before must not be opened any more.
 func changesReview(action string) bool {
 	switch action {
-	case ActionDestroy, ActionRecreate, ActionFetch, ActionPush:
+	case ActionDestroy, ActionRecreate, ActionFetch, ActionPush, ActionPushSwitch:
 		return true
 	}
 	return false
@@ -1406,6 +1445,51 @@ func (o *Overview) confirmStop() tea.Cmd {
 	cmd := o.startJob(vm.Name, ActionStop, &vm, nil)
 	o.appendSyncNotes(vm.Name, before)
 	return cmd
+}
+
+// followHint tells how to bring the VM to the host branch into after merging another VM
+// branch into it, for when the UI does not ask (or the user declined).
+func followHint(into string) string {
+	return "if the VM still works on the merged branch: 'kastl push --switch' brings it to " + termsafe.Line(into)
+}
+
+// askFollow opens the question whether to push the host branch and switch the VM to it
+// after a merge of another VM branch: the VM would otherwise go on committing to a branch
+// the host does not have. Only for a running VM (a stopped one cannot be pushed to). The
+// merge ends at any time, so with a dialog or review open, or with a job of the VM
+// running, a status hint takes the place of the dialog: it would take the user's keys.
+func (o *Overview) askFollow(msg mergeDoneMsg) {
+	if msg.branch == "" || msg.into == "" || msg.branch == msg.into {
+		return
+	}
+	vm, ok := o.vmByName(msg.key)
+	if !ok || !vm.Running() {
+		return
+	}
+	if o.review != nil || o.dialogOpen() || o.jobs[vm.Name] != nil {
+		o.setStatus("merged – " + followHint(msg.into))
+		o.appendOutput(msg.key, o.status)
+		return
+	}
+	o.follow = &followPrompt{vm: vm.Name, branch: msg.branch, into: msg.into}
+}
+
+// confirmFollow pushes the host branch into the VM and switches the VM to it, unless the
+// VM went away, stopped or got busy meanwhile. The command checks in the VM that nothing
+// gets lost or hidden and fails otherwise (kastl push --switch).
+func (o *Overview) confirmFollow() tea.Cmd {
+	prompt := o.follow
+	o.follow = nil
+	vm, ok := o.promptVM(prompt.vm, ActionPush)
+	if !ok || o.busy(vm.Name) {
+		return nil
+	}
+	if info, known := o.infos[vm.Name]; known && info.Branch != "" && info.Branch != prompt.into {
+		// The command pushes the branch checked out now, not the one the dialog named.
+		o.setStatus("the host switched to " + termsafe.Line(info.Branch) + " meanwhile – not pushed")
+		return nil
+	}
+	return o.startJob(vm.Name, ActionPushSwitch, &vm, nil)
 }
 
 // confirmCancelJob cancels the job the confirmation was opened for, unless it ended meanwhile.
@@ -1577,12 +1661,13 @@ func (o *Overview) openReviewWithNote(name, branch, note string, keys int) tea.C
 	o.pendingReview = nil // Superseded.
 
 	return func() tea.Msg {
-		src, title, merge, err := backend.Review(vm, branch)
+		plan, err := backend.Review(vm, branch)
 		if err != nil {
 			return reviewReadyMsg{name: name, workspace: vm.Workspace, err: err, keys: keys}
 		}
-		r, err := NewMergeReview(src, title)
-		return reviewReadyMsg{name: name, workspace: vm.Workspace, note: note, review: r, merge: merge, err: err, keys: keys}
+		r, err := NewMergeReview(plan.Source, plan.Title)
+		return reviewReadyMsg{name: name, workspace: vm.Workspace, note: note, review: r, merge: plan.Merge,
+			branch: plan.Branch, into: plan.Into, err: err, keys: keys}
 	}
 }
 
@@ -1605,6 +1690,7 @@ func (o *Overview) showReview(msg reviewReadyMsg) {
 	}
 
 	r, name, merge := msg.review, msg.name, msg.merge
+	branch, into := msg.branch, msg.into
 	r.onExit = func(merged bool) tea.Cmd {
 		o.review = nil
 		if !merged {
@@ -1615,7 +1701,7 @@ func (o *Overview) showReview(msg reviewReadyMsg) {
 		return func() tea.Msg {
 			// No timeout: killing git merge or LFS halfway through the checkout would leave
 			// a half-updated work tree. Quitting waits for the merge (merging).
-			return mergeDoneMsg{key: name, err: merge(context.Background())}
+			return mergeDoneMsg{key: name, branch: branch, into: into, err: merge(context.Background())}
 		}
 	}
 	o.pendingReview = nil
@@ -1632,7 +1718,7 @@ func (o *Overview) showReview(msg reviewReadyMsg) {
 // dialogOpen reports whether a dialog or the help takes the keys.
 func (o *Overview) dialogOpen() bool {
 	return o.help || o.destroy != nil || o.build != nil || o.grow != nil || o.gitPush != nil || o.cancel != nil ||
-		o.stop != nil || o.restart != nil || o.pick != nil || o.confirmQuit || o.confirmPrune
+		o.stop != nil || o.restart != nil || o.pick != nil || o.follow != nil || o.confirmQuit || o.confirmPrune
 }
 
 // updateCPU computes the CPU usage of each VM from the previous and current scan.
@@ -1678,6 +1764,8 @@ func (o *Overview) click(x, y int) tea.Cmd {
 			dialogFn = o.cancelDialog
 		case o.stop != nil:
 			dialogFn = o.stopDialog
+		case o.follow != nil:
+			dialogFn = o.followDialog
 		case o.restart != nil:
 			dialogFn = o.restartDialog
 		case o.pick != nil:

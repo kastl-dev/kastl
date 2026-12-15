@@ -85,20 +85,22 @@ func TestUIBackendReviewBranch(t *testing.T) {
 	run("branch", "feature")
 	vm := inventory.VM{Name: "proj", Workspace: dir}
 
-	_, title, merge, err := uiBackend{}.Review(vm, "")
+	plan, err := uiBackend{}.Review(vm, "")
 	require.NoError(t, err)
-	assert.Contains(t, title, "main ← vm/dev", "the default after the fetch")
-	require.NotNil(t, merge)
+	assert.Contains(t, plan.Title, "main ← vm/dev", "the default after the fetch")
+	require.NotNil(t, plan.Merge)
+	assert.Equal(t, "dev", plan.Branch)
+	assert.Equal(t, "main", plan.Into)
 
-	_, title, _, err = uiBackend{}.Review(vm, "dev")
+	plan, err = uiBackend{}.Review(vm, "dev")
 	require.NoError(t, err)
-	assert.Contains(t, title, "main ← vm/dev")
+	assert.Contains(t, plan.Title, "main ← vm/dev")
 
-	_, _, _, err = uiBackend{}.Review(vm, "feature")
+	_, err = uiBackend{}.Review(vm, "feature")
 	require.Error(t, err, "never into another host branch than its own")
 	assert.Contains(t, err.Error(), "the host has a branch feature now")
 
-	_, _, _, err = uiBackend{}.Review(vm, "gone")
+	_, err = uiBackend{}.Review(vm, "gone")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "vm/gone not found")
 }

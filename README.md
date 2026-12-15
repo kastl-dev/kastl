@@ -1,9 +1,11 @@
 <h1>
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/kastl-lockup-slogan-color-on-dark.svg">
-    <img alt="kastl – Kastl zua, Ruah is" src="docs/kastl-lockup-slogan-color.svg" height="64">
+    <img alt="kastl: Kastl zua – Ruah is" src="docs/kastl-lockup-slogan-color.svg" height="64">
   </picture>
 </h1>
+
+*Kastl zua – Ruah is*: Austrian dialect for “box closed – peace and quiet”.
 
 Per-project development VMs based on [Cloud Hypervisor](https://www.cloudhypervisor.org/), rootless.
 The repository lives in the VM as a git copy; what is done there comes back to the host only

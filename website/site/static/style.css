@@ -307,6 +307,9 @@ pre:hover .copy, .copy:focus-visible { opacity: 1; }
 .footer-inner { display: flex; justify-content: space-between; gap: 2rem; flex-wrap: wrap; }
 .footer-brand .logo { height: 1.75rem; }
 .slogan { color: var(--muted); margin: 0.75rem 0 0; font-style: italic; }
+.slogan-translation { color: var(--muted); margin: 0.25rem 0 0; font-size: 0.85rem; }
+/* Under the slogan of the lockup, which starts at x=80 of its 64 high viewBox. */
+.hero-lockup + .hero-translation { margin: -1.1rem 0 1.75rem; padding-left: calc(96px * 80 / 64); }
 .footer-nav { display: flex; gap: 4rem; }
 .footer-nav h2 { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0 0 0.75rem; }
 .footer-nav a { display: block; color: var(--text); text-decoration: none; padding: 0.15rem 0; }
@@ -336,6 +339,7 @@ pre:hover .copy, .copy:focus-visible { opacity: 1; }
   .timeline-step { padding-left: 3rem; }
   .step { left: -3rem; }
   .hero-lockup img { height: 72px; }
+  .hero-lockup + .hero-translation { padding-left: calc(72px * 80 / 64); }
   .site-nav .github span { display: none; }
   .logo { height: 1.75rem; }
   .prose h1 { font-size: 1.9rem; }

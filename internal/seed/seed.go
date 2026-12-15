@@ -16,13 +16,21 @@ const (
 
 	// AgentLevel is the level of the guest agent kastl puts into images, recorded with each
 	// root disk (state.ImageInfo): raised when the agent learns something an older one
-	// would silently ignore in the seed.
-	AgentLevel = 3
+	// would silently ignore in the seed, or a mode or endpoint the host relies on.
+	AgentLevel = 5
 	// EgressAgentLevel is the agent level that runs the egress proxy network (host lists,
 	// credentials) and host ports.
 	EgressAgentLevel = 2
 	// RegistryAgentLevel is the agent level that writes registry logins (Seed.Registries).
 	RegistryAgentLevel = 3
+	// CopyAgentLevel is the agent level that receives files of 'kastl cp' (ReceiveArg).
+	CopyAgentLevel = 4
+	// MountAgentLevel is the agent level that mounts shares added while the VM runs
+	// ('kastl mount', RuntimeMountDir).
+	MountAgentLevel = 5
+	// ReceiveArg is the argument that runs the agent binary as the receiver of 'kastl cp'
+	// in an SSH session of the login user instead of as init.
+	ReceiveArg = "receive"
 
 	// RootSerial is the virtio-blk serial of the root disk.
 	RootSerial = "kastl-root"

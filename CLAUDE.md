@@ -60,7 +60,8 @@ kastl daemon (one per VM, closer-managed)
  ├─ pasta ▸ netns+nftables ▸ passt (vhost-user) ▶ eth0 (network.internet: true)
  │                         ▸ egress proxy ◀─ vsock ─ kastl-agent ◀ kastl0 (host list/credentials)
  ├─ TCP 127.0.0.1:<port> ── vsock ─────────▶ kastl-agent ─▶ sshd 127.0.0.1:22 / forwarded ports
- └─ virtiofsd × n ────── virtiofs ──────────▶ mounts of project subfolders (default read-only)
+ ├─ virtiofsd × n ────── virtiofs ──────────▶ mounts of project subfolders (default read-only)
+ └─ control.sock ─ kastl mount ─▶ virtiofsd + vm.add-fs (hot-plug) ▶ /mnt/host/<name> (read-only)
 ```
 
 ## Security model (do not weaken)
@@ -165,6 +166,20 @@ guest API answers, and `.kastl/config.yaml` itself (it comes back with `kastl fe
 - Keys of other computers come from the host only (`$XDG_CONFIG_HOME/kastl/authorized_keys`,
   written by `kastl __remote-authorize` over an SSH login), never from the repo config; plain keys
   without options. The SSH login on the desktop stays the only gate to its VMs.
+- `kastl mount` (runtime mounts at `/mnt/host/<name>`, hot-plugged virtiofs) is host-initiated
+  only, over the daemon's control socket (0600, never a `vsock.sock_<port>` name, which a guest
+  connection would reach); there is no guest API to request one. Read-only always, never stored,
+  at most 8, sources checked like override mounts plus never at or inside a writable share
+  (`config.RuntimeMountSource`). Cleanup never depends on the guest: on any timeout, error or wrong
+  answer the daemon removes the device, stops virtiofsd and its forwarding itself; device IDs come
+  from a counter and are never reused. The agent's in-use answer is advisory, never a guarantee.
+- `kastl cp` copies from the host into the VM only (the other direction would bypass the merge
+  review) and never hands over kastl's own directories (`config.OutsideKastlDirs`, and by identity
+  for every directory of the tree). A source may lie in a folder a VM writes to, so it never goes
+  where a symlink leads unasked: symlinks are copied as links, also one named on the command line
+  (`-L` copies its target, and follows links only inside the source tree), and every entry is
+  reached through an `os.Root` of the source, so a directory swapped for a symlink during the copy
+  cannot lead out of it (`internal/filecopy`).
 - Device passthrough comes from the host only: GPUs pinned in the override (`vm.gpus`) or picked
   from those root bound to `vfio-pci` (`kastl gpu setup`); the repo config can only declare
   `vm.gpu`, i.e. ask for one of those (a `.kastl/` change, ⚠ in the merge review), never name a
@@ -209,6 +224,7 @@ internal/agent/       guest init implementation          internal/agentclient/ h
 internal/sshcfg/      SSH config, known_hosts, ssh invocations
 internal/gitsync/     repository copy, push/fetch/merge, LFS, upstream status
 internal/gitguard/    finds and renames Git repositories in writable mounts (host side)
+internal/filecopy/    transfer format of kastl cp: header, tar of host files (host-side checks)
 internal/fswatch/     inotify tree watch of mount sources
 internal/inventory/   overview of all VMs/images, resources, prune, GPUs in use
 internal/gpu/         GPU bundle (find, verify, download), host GPUs for VFIO (sysfs), memlock, root setup

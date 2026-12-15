@@ -19,7 +19,8 @@ kastl daemon (one per VM, closer-managed)
  ├─ pasta ▸ netns+nftables ▸ passt (vhost-user) ▶ eth0 (network.internet: true)
  │                         ▸ egress proxy ◀─ vsock ─ kastl-agent ◀ kastl0 (host list/credentials)
  ├─ TCP 127.0.0.1:<port> ── vsock ─────────▶ kastl-agent ─▶ sshd 127.0.0.1:22 / forwarded ports
- └─ virtiofsd × n ────── virtiofs ──────────▶ mounts of project subfolders (default read-only)
+ ├─ virtiofsd × n ────── virtiofs ──────────▶ mounts of project subfolders (default read-only)
+ └─ control.sock ─ kastl mount ─▶ virtiofsd + vm.add-fs (hot-plug) ▶ /mnt/host/<name> (read-only)
 ```
 
 - `kastl start` spawns the daemon (`kastl <daemon.Arg> <spec>`) that supervises cloud-hypervisor,
@@ -419,6 +420,38 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
   a recreate); `fetch`/`merge` run `git lfs fetch vm`. The VM checks out real files only if the
   image has `git-lfs`.
 
+## Copying files (`kastl cp`)
+
+Host → VM only; a VM → host direction would bypass the merge review. The host builds a tar stream
+in Go (`internal/filecopy`) and pipes it over SSH as the login user into the fixed command
+`kastl-agent receive` (`seed.ReceiveArg`, dispatched in `agent.Main` before the PID 1 check), so
+the image needs no `tar`, `scp` or `sftp-server`. The transfer starts with a header of
+length-prefixed fields (destination, repository path, flags), so no path passes through the
+guest shell, and ends with a trailer after the archive: `archive/tar` accepts a stream cut off
+between two entries as complete, the trailer makes an aborted transfer fail.
+
+- The host side is the boundary. Sources are resolved and refused if they are, contain or lie in
+  kastl's own directories (`config.OutsideKastlDirs`, as for override mounts); a scan of the whole
+  tree before anything is sent also refuses a directory of the tree that is one of them by identity
+  (bind mounts). Symlinks are archived as links (`-L`: followed only if the target lies in the
+  source tree; loops skipped), modes without setuid/setgid/sticky, no owners; other file types
+  are skipped with a note. The VM's output is passed through `termsafe`.
+- A source may lie in a folder a VM writes to (a writable mount, merged files), so the copy never
+  goes where a symlink leads unasked. A path given on the command line that is a symlink itself is
+  copied as a link with a note (`copySources`, `sourceLink`); only `-L` copies its target, and
+  kastl's directories stay refused then. The directories leading to the path are resolved: they
+  are the user's own way to it. Every entry is reached through an `os.Root` of the source
+  directory (`walker.fs`), never by path, and a directory must still be the one that was listed
+  when it is opened (`readDir`, `os.SameFile`): an entry replaced by a symlink while the copy runs
+  cannot lead out of the source tree. `-L` resolves a target by path but reads it through the
+  same root.
+- The receiver unpacks an archive the trusted host built, as the login user: no privilege
+  boundary, no `openat2`. It rejects absolute names and `..`, replaces existing files and symlinks
+  instead of writing through them, keeps the mode of existing directories and refuses the
+  repository's `.git` lexically (an accident guard: the login user can write there anyway).
+- Images record the agent level (`seed.CopyAgentLevel`); `kastl cp` refuses older ones up front.
+  The fallback for a mismatched image info is the old agent's "must run as PID 1" output.
+
 ## Images
 
 - `kastl build`: `podman build` of the project's Containerfile → `localhost/kastl-<id>:base`; a
@@ -473,6 +506,46 @@ and emits fsnotify events) on the directory opened below the share root without 
 `..`; the root is reached by path and must still be the mount recorded at boot (unique mount ID,
 `checkMountRoot`). Echoes of guest writes are suppressed for 2 s. Without the patch
 (custom `vm.kernel`) the agent warns and the daemon stops forwarding.
+
+### Mounts on the fly (`kastl mount`)
+
+Read-only shares added to a running VM and removed again, never stored, gone after a stop. Only
+the host starts one: `kastl mount`/`kastl unmount` (and `M`/`U` in `kastl ui`) talk to the daemon
+over its control socket (`<runtime>/control.sock`, 0600, `daemon/control.go`; never named like
+`vsock.sock_<port>`, the hybrid vsock path of guest-initiated connections). There is no guest API
+to request one.
+
+- Mount: the daemon validates the name (`seed.ValidateRuntimeMountName`, at most
+  `seed.MaxRuntimeMounts` = 8) and the source like an override mount (`config.RuntimeMountSource`:
+  absolute, `hostMountSource` rules, and never at or inside a writable share of the VM, whose
+  content the VM controls), asks the agent whether the kernel has PCI hot-plug
+  (`/sys/bus/pci/slots`; a kernel without it accepts `vm.add-fs` but never sees the device), starts
+  a read-only `virtiofsd` (as for boot mounts), calls `vm.add-fs` with a tag `kastl-rt<n>` and a
+  device ID from a counter per daemon that is never reused (a removal the guest did not complete
+  keeps its ID taken in cloud-hypervisor), and asks the agent to mount the tag at
+  `/mnt/host/<name>`. A failed `vm.add-fs` is followed by a removal too: a request that timed out
+  or was cancelled may have added the device all the same. Host changes are forwarded as for boot mounts; the Git guard is not needed
+  (read-only). The daemon records the mounts in `<runtime>/mounts.json` for `kastl status`
+  and `kastl ui`.
+- Agent: at boot it mounts a root-owned tmpfs on `/mnt/host` (nosuid, nodev, noexec, 64 KiB);
+  `/mnt` and `/mnt/host` are reserved targets for config mounts (host and agent check). It waits up
+  to 10 s for the tag in `/sys/fs/virtiofs`, then mounts with the new mount API (`fsopen` …
+  `move_mount`, read-only, nosuid, nodev) onto a directory it creates below the tmpfs, reached with
+  `openat2` (`RESOLVE_BENEATH|NO_SYMLINKS|NO_XDEV`) from the tmpfs it recorded at boot.
+- Unmount: the agent unmounts (`UMOUNT_NOFOLLOW`; `MNT_DETACH` with `--force`) and reports EBUSY
+  as in use. That check is advisory: the guest answers what it likes. Cleanup never depends on the
+  guest: on a timeout, an error or a wrong answer of the agent, and after an unmount, the daemon
+  calls `vm.remove-device`, waits up to 2 s for virtiofsd to exit (the guest releasing the device;
+  stopping it earlier makes cloud-hypervisor log a vhost-user reset error), then stops it and
+  removes its socket and pid file. A share that ends while the VM runs (the guest ejected the
+  device, virtiofsd died) is dropped with one counting warning (`warnings.set`, keyed).
+- Stop: the daemon's closer stops every virtiofsd and removes `mounts.json`; a start removes stale
+  `runtime*.sock*` files. The guest kernel has `CONFIG_HOTPLUG_PCI` and `CONFIG_HOTPLUG_PCI_ACPI`
+  (cloud-hypervisor signals through ACPI GED). Images record `seed.MountAgentLevel`; `kastl mount`
+  refuses older ones up front, a daemon without control socket (older kastl) asks for a restart.
+- Ejecting boot devices from inside the guest (vsock, data or root disk, a boot share) breaks the
+  VM but not the host: `kastl stop` and `kastl destroy` still work and leave no processes (tested
+  with a spike, not in the e2e suite; GPUs untested).
 
 ## GPU passthrough (NVIDIA)
 
@@ -675,7 +748,7 @@ and emits fsnotify events) on the directory opened below the share root without 
   warnings, `GPU` with a passed-through or assigned GPU (model in [2]; `kastl list`: "· GPU", "· GPU
   (auto)" for `vm.gpu` without a pinned one; ↻ not for a picked one). Nothing is fetched
   automatically. [2] lists the newest `tui.MaxNewCommits` fetched VM commits to review, mounts
-  (config, like `kastl status`) and forwards (running: daemon spec, stopped: config); it grows with
+  (config, like `kastl status`, then those of `kastl mount` from `mounts.json`) and forwards (running: daemon spec, stopped: config); it grows with
   its content, [3] keeps ≥ 1/3.
 - Jobs run in their own session (setsid: own process group, no controlling terminal, so nothing can
   prompt on or stop at the TUI terminal). `a` cancels start/build/fetch/push/zed after a
@@ -691,6 +764,12 @@ and emits fsnotify events) on the directory opened below the share root without 
   VM. A review loaded in the background opens with `m` only for the same project folder, within 2
   minutes and while the host branch is unchanged; destroy/recreate/fetch/push drop it. The selection
   follows the VM name across scans; dialogs re-check the VM state.
+- `M` opens the mount dialog, the UI's only text input (`overview_mount.go`, no bubbles
+  dependency): while it is open every key press goes to it with its text (`KeyPressMsg.Text`,
+  pastes via `PasteMsg`), control characters dropped, tab switches between directory and name.
+  `uiBackend.MountCommand` expands `~/` and refuses relative paths (the UI's working directory
+  means nothing to the user), then runs `kastl --vm <id> mount` as a job. `U` lists the mounts of
+  `kastl mount` (arrows, 1–9; `f` toggles `--force`) and runs `kastl unmount`.
 - `kastl claude [-- args]` (`C` in `kastl ui`) runs Claude Code over SSH in the VM repository
   (`claudeScript`): inside the tmux session `claude` (`new-session -A`, survives disconnects) when
   the guest has tmux and stdin is a terminal, otherwise directly. Installed by the user's

@@ -41,7 +41,7 @@ downloaded on the first start of a VM with a GPU.
 - `podman`, `mkfs.ext4` (e2fsprogs), `unshare`, `mount` (util-linux), `find`, `ssh`, `git`
 - with `network.internet: true`: a recent `passt` (provides `pasta` too; `passt --help` must list
   `--dns-host`), nftables support in the kernel
-- with mounts: `virtiofsd`
+- with mounts (also `kastl mount`): `virtiofsd`
 
 `kastl build` and `kastl start` check these and report everything missing at once.
 
@@ -83,6 +83,9 @@ kastl prune [--dry-run]      # remove VMs whose project is gone, unused images a
 # Access
 kastl shell [name]           # login shell in the VM repository
 kastl exec -- <cmd>          # run a command there
+kastl cp <path>... <dest>    # copy host files into the VM (relative: to the repository)
+kastl mount [path] [-n name] # mount a host folder read-only at /mnt/host/<name> until stop
+kastl unmount <name> [-f]    # remove it again (without a path, mount lists them)
 kastl zed                    # open it in Zed over SSH
 kastl claude [-- args]       # Claude Code in a tmux session that survives disconnects
 kastl ssh-config             # SSH config of the VM
@@ -123,6 +126,7 @@ kastl version
 - Host-only settings (resources, secrets, extra mounts, GPUs) live in a
   [local override](docs/guide.md#local-override) no commit can change.
 - Mounts are read-only by default; a writable mount must not contain a git repository.
+  `kastl mount` adds read-only mounts from the host only, never stored, gone when the VM stops.
 
 ## Build from source
 

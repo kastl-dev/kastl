@@ -169,6 +169,10 @@ func TestValidateTarget(t *testing.T) {
 		{target: "/var/log", wantErr: "reserved guest path /var/log"},
 		{target: "/var/run/x", wantErr: "reserved guest path /var/run"},
 		{target: "/var/tmp/x", wantErr: "reserved guest path /var/tmp"},
+		{target: "/mnt/host", wantErr: "reserved guest path /mnt/host"},
+		{target: "/mnt/host/docs", wantErr: "reserved guest path /mnt/host"},
+		{target: "/mnt", wantErr: "cannot be used as mount target"},
+		{target: "/mnt/data"},
 		{target: "/tmp", wantErr: "reserved guest path /tmp"},
 		{target: "/run/user/1000", wantErr: "reserved guest path /run"},
 		{target: "/proc", wantErr: "reserved guest path /proc"},
@@ -595,4 +599,78 @@ func TestMountSourceRepoMountNotKastlDir(t *testing.T) {
 	}
 	_, err := (&Config{}).MountSource(ws, Mount{Source: "build", Target: "x", ReadOnly: &readWrite}, kastlDirs)
 	assert.NoError(t, err)
+}
+
+func TestOutsideKastlDirs(t *testing.T) {
+	home := t.TempDir()
+	kastlDir := filepath.Join(home, ".local", "share", "kastl")
+	require.NoError(t, os.MkdirAll(filepath.Join(kastlDir, "vms"), 0o755))
+	require.NoError(t, os.MkdirAll(filepath.Join(home, "docs"), 0o755))
+	require.NoError(t, os.Symlink(filepath.Join(kastlDir, "vms"), filepath.Join(home, "docs", "alias")))
+	kastlDirs := []string{kastlDir, filepath.Join(home, "missing", "kastl")}
+
+	tests := []struct {
+		path string
+		want string // Error, or "" for the resolved path.
+	}{
+		{path: home, want: "kastl's own directory"},                                 // Contains it.
+		{path: kastlDir, want: "kastl's own directory"},                             // Is it.
+		{path: filepath.Join(kastlDir, "vms"), want: "kastl's own directory"},       // Lies in it.
+		{path: filepath.Join(home, "docs", "alias"), want: "kastl's own directory"}, // Through a symlink.
+		{path: filepath.Join(home, "missing"), want: "no such file"},
+		{path: filepath.Join(home, "docs")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.path, func(t *testing.T) {
+			got, err := OutsideKastlDirs(tt.path, kastlDirs)
+			if tt.want != "" {
+				assert.ErrorContains(t, err, tt.want)
+				return
+			}
+			require.NoError(t, err)
+			want, err := filepath.EvalSymlinks(tt.path)
+			require.NoError(t, err)
+			assert.Equal(t, want, got)
+		})
+	}
+}
+
+func TestRuntimeMountSource(t *testing.T) {
+	base := t.TempDir()
+	ws := filepath.Join(base, "proj")
+	kastlDir := filepath.Join(base, "kastl")
+	for _, dir := range []string{ws + "/.git", ws + "/.kastl", ws + "/out/sub", ws + "/docs", base + "/refs", base + "/other/.git", kastlDir} {
+		require.NoError(t, os.MkdirAll(dir, 0o755))
+	}
+	writable := []string{filepath.Join(ws, "out")}
+
+	tests := []struct {
+		source string
+		want   string // Error, or "" for success.
+	}{
+		{source: base + "/refs"},
+		{source: ws + "/docs"},    // Inside the project is fine, read-only.
+		{source: base + "/other"}, // Containing a repository is fine, read-only.
+		{source: "refs", want: "not an absolute path"},
+		{source: ws, want: "project folder"},
+		{source: base, want: "project folder"},
+		{source: ws + "/.git", want: "protected directory"},
+		{source: ws + "/.kastl", want: "protected directory"},
+		{source: base + "/other/.git", want: ".git"},
+		{source: kastlDir, want: "kastl's own directory"},
+		{source: ws + "/out", want: "writable mount"},
+		{source: ws + "/out/sub", want: "writable mount"},
+		{source: base + "/missing", want: "no such file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.source, func(t *testing.T) {
+			got, err := RuntimeMountSource(ws, tt.source, []string{kastlDir}, writable)
+			if tt.want != "" {
+				assert.ErrorContains(t, err, tt.want)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tt.source, got)
+		})
+	}
 }

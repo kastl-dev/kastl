@@ -56,6 +56,10 @@ const (
 
 	// ActionGitPush pushes the current host branch to its upstream (e.g. origin) with git.
 	ActionGitPush = "git-push"
+	// ActionMount mounts a host directory read-only into the running VM until it stops
+	// (kastl mount), ActionUnmount removes such a mount.
+	ActionMount   = "mount"
+	ActionUnmount = "unmount"
 )
 
 // Overview-only UI actions.
@@ -82,6 +86,10 @@ const (
 	actKeepSize = "keep-data-disk"
 	// actRebuild toggles the rebuild option of the restart dialog.
 	actRebuild = "restart-rebuild"
+	// actMountField switches the field of the mount dialog, actForceUnmount toggles
+	// detaching a mount the VM reports in use in the unmount dialog.
+	actMountField   = "mount-field"
+	actForceUnmount = "unmount-force"
 )
 
 // Backend connects the overview with the kastl commands.
@@ -101,6 +109,12 @@ type Backend interface {
 	BuildCommand(vm inventory.VM, opts BuildOptions) (*exec.Cmd, error)
 	// StartCommand returns the command that starts or restarts a VM.
 	StartCommand(vm inventory.VM, opts StartOptions) (*exec.Cmd, error)
+	// MountCommand returns the command that mounts the host directory source (as typed:
+	// absolute or ~/…) read-only into the running VM as name ("" for the default).
+	MountCommand(vm inventory.VM, source, name string) (*exec.Cmd, error)
+	// UnmountCommand returns the command that removes the mount name of 'kastl mount',
+	// detaching it although the VM reports it in use if force is set.
+	UnmountCommand(vm inventory.VM, name string, force bool) (*exec.Cmd, error)
 	// Review returns the review source for the VM's project (after a fetch) of the VM branch
 	// branch, or of VMInfo.ReviewBranch if branch is "", and a function that fast-forwards
 	// the current host branch to the reviewed commits.
@@ -166,7 +180,8 @@ type VMInfo struct {
 	// Forwards are the forwarded host ports: those a running VM listens on, otherwise the
 	// configured ones.
 	Forwards []int
-	// Mounts are the configured mounts (paths from the untrusted repository config).
+	// Mounts are the configured mounts (paths from the untrusted repository config),
+	// followed by those of 'kastl mount' while the VM runs (MountInfo.Runtime).
 	Mounts []MountInfo
 	// NewCommits summarize the newest fetched VM commits to review ("<hash> <subject>",
 	// untrusted), at most MaxNewCommits; Incoming tells how many there are in total.
@@ -249,6 +264,10 @@ type MountInfo struct {
 	// (~/… inside the guest repository). Both are untrusted.
 	Source, Target string
 	ReadOnly       bool
+	// Runtime marks a mount of 'kastl mount' (read-only, until the VM stops): Source is
+	// the absolute host directory, Name its name in /mnt/host.
+	Runtime bool
+	Name    string
 }
 
 // BuildOptions are the options of the build action.
@@ -497,6 +516,8 @@ type Overview struct {
 	restart          *restartPrompt
 	pick             *pickPrompt
 	follow           *followPrompt
+	mount            *mountPrompt
+	unmount          *unmountPrompt
 	// exec suspends the UI and runs a command on its terminal (tea.Exec; replaced in tests).
 	exec     func(tea.ExecCommand, tea.ExecCallback) tea.Cmd
 	status   string
@@ -725,7 +746,12 @@ func (o *Overview) update(msg tea.Msg) tea.Cmd {
 		}
 	case tea.KeyPressMsg:
 		o.keyPresses++
+		if o.mount != nil {
+			return o.mountKey(msg) // A text field: needs the typed text, not the key name.
+		}
 		return o.handleKey(msg.String())
+	case tea.PasteMsg:
+		o.typeMount(msg.Content) // Only the mount dialog takes text.
 	}
 	return nil
 }
@@ -744,6 +770,7 @@ func overviewKeys() map[string]string {
 		"S": actStartStop, "T": ActionStart, "R": ActionRestart, "D": ActionDestroy, "b": ActionBuild,
 		"s": ActionShell, "C": ActionClaude, "z": ActionZed, "p": ActionPush, "P": ActionGitPush, "f": ActionFetch, "c": ActionConfig,
 		"m": actReview, "enter": actReview,
+		"M": ActionMount, "U": ActionUnmount,
 		"x": actPrune, "r": actRefresh, "l": actLogs, "a": actCancelJob, "!": actMouse, "y": actCopy,
 	}
 }
@@ -764,6 +791,9 @@ func (o *Overview) handleKey(key string) tea.Cmd {
 	}
 	if o.pick != nil {
 		return o.pickKey(key)
+	}
+	if o.unmount != nil {
+		return o.unmountKey(key)
 	}
 	if o.gitPush != nil || o.cancel != nil || o.stop != nil || o.follow != nil || o.confirmQuit {
 		return o.confirmKey(key)
@@ -846,6 +876,18 @@ func (o *Overview) do(action string) tea.Cmd {
 		o.askBuild()
 	case ActionGitPush:
 		o.askGitPush()
+	case ActionMount:
+		o.askMount()
+	case ActionUnmount:
+		o.askUnmount()
+	case actMountField:
+		if o.mount != nil {
+			o.mount.field = 1 - o.mount.field
+		}
+	case actForceUnmount:
+		if o.unmount != nil {
+			o.unmount.force = !o.unmount.force
+		}
 	case actRecreate:
 		if o.destroy != nil && !o.destroy.withoutProject {
 			o.destroy.recreate = !o.destroy.recreate
@@ -896,6 +938,12 @@ func (o *Overview) do(action string) tea.Cmd {
 		if o.pick != nil {
 			return o.confirmPick()
 		}
+		if o.mount != nil {
+			return o.confirmMount()
+		}
+		if o.unmount != nil {
+			return o.confirmUnmount()
+		}
 		if o.gitPush != nil {
 			return o.confirmGitPush()
 		}
@@ -937,6 +985,16 @@ func (o *Overview) do(action string) tea.Cmd {
 		if o.pick != nil {
 			o.pick = nil
 			o.setStatus("review cancelled")
+			return nil
+		}
+		if o.mount != nil {
+			o.mount = nil
+			o.setStatus("mount cancelled")
+			return nil
+		}
+		if o.unmount != nil {
+			o.unmount = nil
+			o.setStatus("unmount cancelled")
 			return nil
 		}
 		if o.gitPush != nil {
@@ -998,9 +1056,9 @@ func vmStateActions(vm inventory.VM) []string {
 		return []string{ActionDestroy}
 	case vm.Running() && vm.SetupPending:
 		// The start that booted the VM did not finish: starting again completes it.
-		return []string{ActionStart, ActionStop, ActionRestart, ActionShell, ActionClaude, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig}
+		return []string{ActionStart, ActionStop, ActionRestart, ActionShell, ActionClaude, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig, ActionMount, ActionUnmount}
 	case vm.Running():
-		return []string{ActionStop, ActionRestart, ActionShell, ActionClaude, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig}
+		return []string{ActionStop, ActionRestart, ActionShell, ActionClaude, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig, ActionMount, ActionUnmount}
 	default:
 		return []string{ActionStart, ActionBuild, actReview, ActionGitPush, ActionConfig, ActionDestroy}
 	}
@@ -1718,7 +1776,8 @@ func (o *Overview) showReview(msg reviewReadyMsg) {
 // dialogOpen reports whether a dialog or the help takes the keys.
 func (o *Overview) dialogOpen() bool {
 	return o.help || o.destroy != nil || o.build != nil || o.grow != nil || o.gitPush != nil || o.cancel != nil ||
-		o.stop != nil || o.restart != nil || o.pick != nil || o.follow != nil || o.confirmQuit || o.confirmPrune
+		o.stop != nil || o.restart != nil || o.pick != nil || o.follow != nil || o.mount != nil || o.unmount != nil ||
+		o.confirmQuit || o.confirmPrune
 }
 
 // updateCPU computes the CPU usage of each VM from the previous and current scan.
@@ -1770,6 +1829,10 @@ func (o *Overview) click(x, y int) tea.Cmd {
 			dialogFn = o.restartDialog
 		case o.pick != nil:
 			dialogFn = o.pickDialog
+		case o.mount != nil:
+			dialogFn = o.mountDialog
+		case o.unmount != nil:
+			dialogFn = o.unmountDialog
 		}
 		_, buttons, row := dialogFn()
 		if y == row {

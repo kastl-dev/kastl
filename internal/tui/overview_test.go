@@ -1572,3 +1572,17 @@ func TestOverviewSingleCandidateSkipsPick(t *testing.T) {
 	assert.Nil(t, o.pick)
 	assert.Equal(t, []string{""}, b.reviewed, "the backend picks the default after the fetch")
 }
+
+func (f *fakeBackend) MountCommand(vm inventory.VM, source, name string) (*exec.Cmd, error) {
+	f.actions = append(f.actions, strings.TrimSpace(ActionMount+" "+vm.Name+" "+source+" "+name))
+	return exec.Command("sh", "-c", "echo mounted"), nil
+}
+
+func (f *fakeBackend) UnmountCommand(vm inventory.VM, name string, force bool) (*exec.Cmd, error) {
+	call := ActionUnmount + " " + vm.Name + " " + name
+	if force {
+		call += " --force"
+	}
+	f.actions = append(f.actions, call)
+	return exec.Command("sh", "-c", "echo unmounted"), nil
+}

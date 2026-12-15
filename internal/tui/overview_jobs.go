@@ -149,6 +149,10 @@ func progressLabel(action string) string {
 		return "pushing…"
 	case ActionZed:
 		return "opening Zed…"
+	case ActionMount:
+		return "mounting…"
+	case ActionUnmount:
+		return "unmounting…"
 	default:
 		return action + "…"
 	}

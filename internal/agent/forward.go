@@ -148,6 +148,7 @@ func serveControl(
 	warnings *warningList,
 	repo *repoStatus,
 	changes *hostChanges,
+	runtimeMounts *runtimeMounts,
 	requestShutdown func(),
 ) {
 	mux := http.NewServeMux()
@@ -172,6 +173,7 @@ func serveControl(
 	}))
 
 	mux.HandleFunc("POST /v1/fs/changes", changes.handler())
+	runtimeMounts.handlers(mux)
 
 	server := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
 	for {

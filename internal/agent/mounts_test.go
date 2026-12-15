@@ -449,6 +449,10 @@ func TestCheckShareTarget(t *testing.T) {
 		{name: "repository itself", mount: seed.Mount{Target: "/workspace/src/proj/"}, home: "/workspace", repoDir: "/workspace/src/proj", wantErr: "hide the repository copy"},
 		{name: "repository .git", mount: seed.Mount{Target: "/workspace/src/proj/.git/hooks"}, home: "/workspace", repoDir: "/workspace/src/proj", wantErr: "repository's .git directory"},
 		{name: "repository .kastl", mount: seed.Mount{Target: "/workspace/src/proj/.kastl"}, home: "/workspace", repoDir: "/workspace/src/proj", wantErr: "repository's .kastl directory"},
+		{name: "runtime mounts", mount: seed.Mount{Target: "/mnt/host"}, home: "/home/dev", wantErr: "where 'kastl mount' mounts"},
+		{name: "a runtime mount", mount: seed.Mount{Target: "/mnt/host/docs"}, home: "/home/dev", wantErr: "where 'kastl mount' mounts"},
+		{name: "above runtime mounts", mount: seed.Mount{Target: "/mnt"}, home: "/home/dev", wantErr: "where 'kastl mount' mounts"},
+		{name: "beside runtime mounts", mount: seed.Mount{Target: "/mnt/data"}, home: "/home/dev"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

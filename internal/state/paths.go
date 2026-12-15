@@ -231,6 +231,21 @@ func (p Paths) VirtiofsSocket(i int) string {
 	return filepath.Join(p.Runtime, fmt.Sprintf("virtiofs%d.sock", i))
 }
 
+// DaemonControlSocket returns the socket on which the daemon takes host commands while the
+// VM runs ('kastl mount'). Never of the form vsock.sock_<port>: cloud-hypervisor connects
+// guest-initiated vsock connections to such paths, with the port chosen by the guest.
+func (p Paths) DaemonControlSocket() string { return filepath.Join(p.Runtime, "control.sock") }
+
+// RuntimeMountsFile returns the file in which the running daemon lists the shares added
+// while the VM runs ('kastl mount'), for kastl status and kastl ui.
+func (p Paths) RuntimeMountsFile() string { return filepath.Join(p.Runtime, "mounts.json") }
+
+// RuntimeMountSocket returns the socket path of the virtiofsd of the n-th share added while
+// the VM runs.
+func (p Paths) RuntimeMountSocket(n int) string {
+	return filepath.Join(p.Runtime, fmt.Sprintf("runtime%d.sock", n))
+}
+
 // DaemonSpec returns the path of the daemon spec written by 'kastl start' (actual VM settings).
 func (p Paths) DaemonSpec() string { return filepath.Join(p.Runtime, "daemon.json") }
 

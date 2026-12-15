@@ -2,6 +2,7 @@
 package vm
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -176,7 +177,10 @@ type Client struct {
 
 // NewClient returns a client for the API socket at path.
 func NewClient(socketPath string) *Client {
+	// No idle connections: the API server accepts only a few at a time, and every daemon
+	// command (stop, runtime mounts) may use its own client.
 	transport := &http.Transport{
+		DisableKeepAlives: true,
 		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 			var d net.Dialer
 			return d.DialContext(ctx, "unix", socketPath)
@@ -189,7 +193,7 @@ func NewClient(socketPath string) *Client {
 
 // State returns the VM state, e.g. "Running" or "Shutdown".
 func (c *Client) State(ctx context.Context) (string, error) {
-	body, err := c.do(ctx, http.MethodGet, "vm.info")
+	body, err := c.do(ctx, http.MethodGet, "vm.info", nil)
 	if err != nil {
 		return "", err
 	}
@@ -215,21 +219,53 @@ func parseState(body string) (string, error) {
 
 // PowerButton presses the guest's ACPI power button.
 func (c *Client) PowerButton(ctx context.Context) error {
-	_, err := c.do(ctx, http.MethodPut, "vm.power-button")
+	_, err := c.do(ctx, http.MethodPut, "vm.power-button", nil)
 	return err
 }
 
 // ShutdownVMM stops the VM (if running) and terminates the cloud-hypervisor process.
 func (c *Client) ShutdownVMM(ctx context.Context) error {
-	_, err := c.do(ctx, http.MethodPut, "vmm.shutdown")
+	_, err := c.do(ctx, http.MethodPut, "vmm.shutdown", nil)
 	return err
 }
 
-// do performs an API request and returns the response body.
-func (c *Client) do(ctx context.Context, method, endpoint string) (string, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://localhost/api/v1/"+endpoint, nil)
+// AddFS hot-plugs a virtiofs device served by the vhost-user socket. id names the device
+// for RemoveDevice; cloud-hypervisor refuses an id in use (also one the guest never
+// released). Its values must not contain commas, like those of Spec (see Validate).
+func (c *Client) AddFS(ctx context.Context, id, tag, socket string) error {
+	for _, value := range []string{id, tag, socket} {
+		if strings.ContainsAny(value, ",\x00") {
+			return fmt.Errorf("add-fs %q: cloud-hypervisor does not support commas", value)
+		}
+	}
+	_, err := c.do(ctx, http.MethodPut, "vm.add-fs", map[string]string{"id": id, "tag": tag, "socket": socket})
+	return err
+}
+
+// RemoveDevice asks the guest to release the device id and removes it once it did. The
+// request returns at once; a guest without PCI hot-plug never releases it.
+func (c *Client) RemoveDevice(ctx context.Context, id string) error {
+	_, err := c.do(ctx, http.MethodPut, "vm.remove-device", map[string]string{"id": id})
+	return err
+}
+
+// do performs an API request with the JSON body payload (nil: none) and returns the
+// response body.
+func (c *Client) do(ctx context.Context, method, endpoint string, payload any) (string, error) {
+	var body io.Reader
+	if payload != nil {
+		data, err := json.Marshal(payload)
+		if err != nil {
+			return "", fmt.Errorf("encode %s request: %w", endpoint, err)
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://localhost/api/v1/"+endpoint, body)
 	if err != nil {
 		return "", fmt.Errorf("create %s request: %w", endpoint, err)
+	}
+	if payload != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
 
 	resp, err := c.http.Do(req)

@@ -87,6 +87,10 @@ func (o *Overview) render() string {
 		body, _, _ = o.restartDialog()
 	case o.pick != nil:
 		body, _, _ = o.pickDialog()
+	case o.mount != nil:
+		body, _, _ = o.mountDialog()
+	case o.unmount != nil:
+		body, _, _ = o.unmountDialog()
 	case o.confirmPrune:
 		body, _, _ = o.pruneDialog()
 	default:
@@ -676,7 +680,10 @@ func (o *Overview) mountLines(info VMInfo) []string {
 			prefix = "           "
 		}
 		mode := label.Render(" (ro)")
-		if !m.ReadOnly {
+		switch {
+		case m.Runtime:
+			mode = label.Render(" (ro, kastl mount: until the VM stops)")
+		case !m.ReadOnly:
 			mode = lipgloss.NewStyle().Foreground(o.pal.warn).Render(" (rw)")
 		}
 		// Paths from the untrusted repository config.
@@ -978,6 +985,10 @@ func (o *Overview) footerKeys() []button {
 			if action == ActionGitPush && !o.infos[vm.Name].needsGitPush() {
 				continue
 			}
+			// Likewise unmount only while there is a mount of 'kastl mount'.
+			if action == ActionUnmount && runtimeMountCount(o.infos[vm.Name]) == 0 {
+				continue
+			}
 			keys = append(keys, actionButton(action, vm))
 		}
 	}
@@ -1028,6 +1039,10 @@ func actionButton(action string, vm inventory.VM) button {
 		return button{key: "f", label: "fetch", action: action}
 	case ActionGitPush:
 		return button{key: "P", label: "git push", action: action}
+	case ActionMount:
+		return button{key: "M", label: "mount", action: action}
+	case ActionUnmount:
+		return button{key: "U", label: "unmount", action: action}
 	case actReview:
 		if vm.Running() {
 			return button{key: "m", label: "review & merge", action: action}
@@ -1055,6 +1070,8 @@ func (o *Overview) overviewHelp() []string {
 		"          T finish start: setup of a running VM whose start was cancelled or failed",
 		"          a cancel the running start, build, fetch, push or zed (like Ctrl-C)",
 		"          stopped VM: b build (options: no cache, pull) · D destroy (option: start fresh)",
+		" Mounts   M mount a host folder read-only at /mnt/host/<name> until the VM stops",
+		"          U unmount one (option: force; the in-use check runs in the VM and is advisory)",
 		" Git      p push (current branch) · f fetch · m / enter: fetch, review and merge",
 		"          after merging a VM branch the host has no branch for: asks to push the host branch",
 		"          and switch the VM to it (kastl push --switch; only if the VM loses nothing)",

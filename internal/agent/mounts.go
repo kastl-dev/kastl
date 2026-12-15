@@ -832,6 +832,9 @@ func checkShareTarget(m seed.Mount, home, repoDir string) error {
 	if isBelowOrSame(home, target) {
 		return fmt.Errorf("target %s would hide the home directory %s", target, home)
 	}
+	if isBelowOrSame(target, seed.RuntimeMountDir) || isBelowOrSame(seed.RuntimeMountDir, target) {
+		return fmt.Errorf("target %s is or holds %s, where 'kastl mount' mounts", target, seed.RuntimeMountDir)
+	}
 	if repoDir == "" {
 		return nil
 	}

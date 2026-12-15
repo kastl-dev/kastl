@@ -193,6 +193,8 @@ func newApp() *grumble.App {
 	// Access
 	registerShell(app)
 	registerExec(app)
+	registerCopy(app)
+	registerMount(app)
 	registerZed(app)
 	registerClaude(app)
 	registerSSHConfig(app)

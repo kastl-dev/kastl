@@ -996,6 +996,9 @@ network:
 	_, err := p.ExecErr("wget -q -T 5 -O /dev/null http://dl-cdn.alpinelinux.org/alpine/")
 	assert.Error(t, err)
 
+	// Copying needs no network either; this VM has the least to do.
+	runSteps(t, p, []step{{"cp", testCopy}})
+
 	// Interrupting a start works the same without a network device. It runs here, where
 	// the VM has nothing else to do while the booting guest ignores the power button.
 	runSteps(t, p, []step{{"cancelStart", testCancelStart}})

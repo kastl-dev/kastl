@@ -126,6 +126,62 @@ kastl backups prune --older-than 30d # ... and old ones; --all deletes all (thei
 
 `kastl ui` shows ⟲n for projects with backups whose commits are on no branch.
 
+## Copying files into the VM
+
+`kastl cp` copies host files and directories into the running VM, e.g. data or references that do
+not belong in the repository:
+
+```sh
+kastl cp ~/datasets/sample data/             # into the directory data/ of the VM repository
+kastl cp notes.md /tmp/notes.md              # a single file to an absolute path
+kastl cp -L docs/ ../shared/ refs/           # several sources; -L follows symlinks inside them
+```
+
+It works like `cp -r`. A relative destination is relative to the VM repository. With a single
+source, the source becomes the destination, unless the destination is an existing directory or
+ends with `/` (then the source goes into it, and a missing directory is created). Existing files are
+overwritten. Symlinks are copied as links, also a symlink you name as a source (a note says so).
+`-L` copies the target instead: of a source that is a symlink, and of links whose target lies inside
+the copied tree. Permissions are kept without setuid, setgid and sticky bits, and the files belong to
+the login user. Devices, sockets and FIFOs are skipped.
+
+Copying goes from the host into the VM only: changes come back as commits through `kastl fetch` and
+the review. kastl refuses to copy its own directories (VM keys, local overrides, Claude logins), and
+does not write into the repository's `.git`. The image must have been built by a kastl that knows
+`kastl cp` (`kastl restart --rebuild` otherwise).
+
+## Mounting host folders on the fly
+
+`kastl mount` shares a host directory read-only with the running VM, e.g. documentation or another
+project as a reference for an agent, without restarting it and without a config change:
+
+```sh
+kastl mount ~/src/other-project        # at /mnt/host/other-project in the VM
+kastl mount -n docs /usr/share/doc     # at /mnt/host/docs
+kastl mount                            # list them
+kastl unmount docs                     # remove one (or: kastl unmount /mnt/host/docs)
+```
+
+Nothing is stored: the mount is gone when the VM stops or restarts. For a mount on every start, use
+`mounts` of the [local override](#mounts). The name defaults to the directory's name (lowercase
+letters, digits and `-`, at most 32 characters). At most 8 such mounts exist at a time. Host changes
+show up in the VM like in other mounts; the VM cannot write to them.
+
+The same rules as for mounts of the override apply: never the project folder, its `.git` or
+`.kastl`, kastl's own directories, or a source inside a writable mount of the VM. Only the host
+adds these mounts, the VM cannot ask for one.
+
+`kastl unmount` keeps a mount that the VM reports in use (a process has its working directory or an
+open file there) and says so; `--force` detaches it anyway, and programs using it get errors. The
+in-use check runs in the VM and is advisory: the VM can answer what it likes, and a file opened just
+after the check is not noticed. Removing a mount never depends on the VM: if it does not answer,
+kastl removes the device and stops the share on the host anyway.
+
+In `kastl ui`, `M` opens a dialog for the directory (absolute or `~/…`) and an optional name, `U`
+removes one; the details [2] list them. The image must have been built by a kastl that knows
+`kastl mount` (`kastl restart --rebuild` otherwise), and a VM started by an older kastl needs a
+`kastl restart`. A custom `vm.kernel` needs PCI hot-plug (`CONFIG_HOTPLUG_PCI_ACPI`).
+
 ## Running VMs
 
 VM data lives outside the project:
@@ -161,7 +217,8 @@ unmounted drive), also a running one. Its commits cannot be backed up then.
 `kastl ui` (also plain `kastl` in a terminal) shows all VMs with their details (SSH, forwards,
 mounts, new VM commits), their output and logs. Single keys or the mouse run the actions: start,
 stop, restart, build, destroy, shell, Claude Code (`C`), Zed, push, fetch, review & merge, the local
-override, prune, and `git push` to origin (`P`, after a confirmation).
+override, prune, `git push` to origin (`P`, after a confirmation), and
+[mounts on the fly](#mounting-host-folders-on-the-fly) (`M` mount, `U` unmount).
 
 - A running start, build, fetch, push or zed can be cancelled with `a` (like Ctrl-C).
 - `git push` runs on the terminal, so passphrase prompts work; Ctrl-C stops it.

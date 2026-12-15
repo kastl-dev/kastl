@@ -108,6 +108,20 @@ type Spec struct {
 	// passt or virtiofsd (see ReadWarnings). It is removed when the daemon starts and
 	// stops. Optional.
 	WarningsFile string `json:"warningsFile,omitempty"`
+	// ControlSocket is where the daemon takes host commands while the VM runs (runtime
+	// mounts, ControlClient). Empty: none (a VM started by an older kastl).
+	ControlSocket string `json:"controlSocket,omitempty"`
+	// RuntimeMountsFile receives the shares added while the VM runs (ReadRuntimeMounts),
+	// removed when the daemon starts and stops. Required with ControlSocket.
+	RuntimeMountsFile string `json:"runtimeMountsFile,omitempty"`
+	// Workspace is the project folder and KastlDirs are kastl's own directories: a share
+	// added while the VM runs is checked against them (config.RuntimeMountSource).
+	Workspace string   `json:"workspace,omitempty"`
+	KastlDirs []string `json:"kastlDirs,omitempty"`
+	// GuestUID and GuestGID are the login user's IDs, mapped to the host user in shares
+	// added while the VM runs.
+	GuestUID int `json:"guestUid,omitempty"`
+	GuestGID int `json:"guestGid,omitempty"`
 	// GuestShutdownTimeout replaces the default bound of a graceful guest power off and
 	// ClockSyncInterval the default interval of guest clock updates, if > 0. Only the
 	// end-to-end tests set them (see TimingFromEnv) to avoid waiting for the defaults.
@@ -383,6 +397,13 @@ func New(cl closer.Closer, spec Spec, logger *slog.Logger) (d *Daemon, err error
 		agent := agentclient.New(spec.VM.VsockSocket)
 		for i, share := range spec.Shares {
 			d.forwardChanges(changes, guarding, share, guards[i], agent)
+		}
+
+		if spec.ControlSocket != "" {
+			err = d.startRuntimeMounts(h, changes, agent)
+			if err != nil {
+				return err
+			}
 		}
 
 		logger.Info("vm started", "name", spec.Name, "forwards", spec.Forwards)

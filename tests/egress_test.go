@@ -248,6 +248,8 @@ credentials:
 			_, err := p.ExecErr("curl -sS --max-time 5 http://host.kastl.internal:1/")
 			assert.Error(t, err, "only the listed ports")
 		}},
+		// Its VM has the least to do; the step restarts it at the end.
+		{"runtimeMount", testRuntimeMount},
 	})
 }
 

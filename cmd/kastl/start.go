@@ -265,7 +265,7 @@ func (w *workspace) start(ctx context.Context, opts startOptions) (err error) {
 	if err != nil {
 		return err
 	}
-	err = requireAgentLevel(info, neededAgentLevel(w.Cfg))
+	err = requireAgentLevel(info, neededAgentLevel(w.Cfg), egressFeatures)
 	if err != nil {
 		return err
 	}
@@ -677,6 +677,16 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egress
 		return err
 	}
 
+	// For shares added while the VM runs (kastl mount).
+	kastlDirs, err := w.kastlDirs()
+	if err != nil {
+		return err
+	}
+	guestID, err := w.loginUserID()
+	if err != nil {
+		return err
+	}
+
 	mounts := config.MountStrings(w.Cfg.Mounts)
 	spec := daemon.Spec{
 		Name:      w.ID,
@@ -702,8 +712,14 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egress
 		LockFile:   w.Paths.DaemonLock(),
 		VMMPIDFile: w.Paths.VMMPIDFile(),
 		// Saved again when the VM stops; while it runs the agent reports the live status.
-		RepoStatusFile: w.Paths.RepoStatusFile(),
-		WarningsFile:   w.Paths.DaemonWarnings(),
+		RepoStatusFile:    w.Paths.RepoStatusFile(),
+		WarningsFile:      w.Paths.DaemonWarnings(),
+		ControlSocket:     w.Paths.DaemonControlSocket(),
+		RuntimeMountsFile: w.Paths.RuntimeMountsFile(),
+		Workspace:         w.Dir,
+		KastlDirs:         kastlDirs,
+		GuestUID:          guestID.UID,
+		GuestGID:          guestID.GID,
 	}
 	// Test timings from the host environment (end-to-end tests), never from the config.
 	spec.GuestShutdownTimeout, spec.ClockSyncInterval, err = daemon.TimingFromEnv(os.Getenv)
@@ -1151,7 +1167,7 @@ func (w *workspace) preflightRestart(ctx context.Context, opts startOptions) err
 	if err != nil {
 		return err
 	}
-	err = requireAgentLevel(info, neededAgentLevel(w.Cfg))
+	err = requireAgentLevel(info, neededAgentLevel(w.Cfg), egressFeatures)
 	if err != nil {
 		return err
 	}

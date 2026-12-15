@@ -161,6 +161,13 @@ func (w *workspace) status() error {
 		// Mount paths come from the untrusted repository config.
 		fmt.Printf("Mount:     %s -> %s (%s)\n", termsafe.Line(m.Source), termsafe.Line(m.Target), mode)
 	}
+	runtimeMounts, err := daemon.ReadRuntimeMounts(w.Paths.RuntimeMountsFile())
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+	}
+	for _, m := range runtimeMounts { // Written by the daemon, from host paths.
+		fmt.Printf("Mount:     %s -> %s (ro, kastl mount: until the VM stops)\n", termsafe.Line(m.Source), termsafe.Line(m.Target))
+	}
 
 	info, err := w.guestInfo()
 	if err == nil {

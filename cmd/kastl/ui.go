@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/desertbit/grumble"
@@ -19,6 +21,7 @@ import (
 	"github.com/kastl-dev/kastl/internal/gpu"
 	"github.com/kastl-dev/kastl/internal/inventory"
 	"github.com/kastl-dev/kastl/internal/review"
+	"github.com/kastl-dev/kastl/internal/seed"
 	"github.com/kastl-dev/kastl/internal/state"
 	"github.com/kastl-dev/kastl/internal/termsafe"
 	"github.com/kastl-dev/kastl/internal/tui"
@@ -224,6 +227,14 @@ func (b uiBackend) Info(ctx context.Context, vm inventory.VM, selected bool) tui
 	if err == nil {
 		info.Warnings = health.Warnings
 	}
+	// Mounts of 'kastl mount', as recorded by the daemon (host paths it accepted).
+	runtimeMounts, err := daemon.ReadRuntimeMounts(vm.Paths.RuntimeMountsFile())
+	if err == nil {
+		for _, m := range runtimeMounts {
+			info.Mounts = append(info.Mounts, tui.MountInfo{Source: m.Source, Target: m.Target,
+				ReadOnly: true, Runtime: true, Name: m.Name})
+		}
+	}
 	// Problems of the host side (crashed passt/virtiofsd) the guest cannot see.
 	hostWarnings, err := daemon.ReadWarnings(vm.Paths.DaemonWarnings())
 	if err == nil {
@@ -397,6 +408,65 @@ func (b uiBackend) StartCommand(vm inventory.VM, opts tui.StartOptions) (*exec.C
 		cmd.Args = append(cmd.Args, "--"+flagRebuild)
 	}
 	return cmd, nil
+}
+
+// MountCommand implements tui.Backend: kastl mount of source, which must be absolute or
+// start with ~/ (the UI has no meaningful working directory to resolve it against).
+func (b uiBackend) MountCommand(vm inventory.VM, source, name string) (*exec.Cmd, error) {
+	if vm.Workspace == "" {
+		return nil, fmt.Errorf("VM %s has no project folder", vm.Name)
+	}
+	abs, err := expandMountSource(source)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"--" + flagVM, vm.Name, "mount"}
+	if name != "" {
+		err = seed.ValidateRuntimeMountName(name)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, "--"+flagMountName+"="+name)
+	}
+	// abs starts with "/", so it cannot be taken for a flag.
+	cmd := exec.Command(b.self, append(args, abs)...)
+	cmd.Dir = vm.Workspace
+	return cmd, nil
+}
+
+// UnmountCommand implements tui.Backend.
+func (b uiBackend) UnmountCommand(vm inventory.VM, name string, force bool) (*exec.Cmd, error) {
+	if vm.Workspace == "" {
+		return nil, fmt.Errorf("VM %s has no project folder", vm.Name)
+	}
+	err := seed.ValidateRuntimeMountName(name)
+	if err != nil {
+		return nil, err
+	}
+	args := []string{"--" + flagVM, vm.Name, "unmount"}
+	if force {
+		args = append(args, "--"+flagForce)
+	}
+	cmd := exec.Command(b.self, append(args, name)...)
+	cmd.Dir = vm.Workspace
+	return cmd, nil
+}
+
+// expandMountSource turns a directory typed in the UI into an absolute path: "~" and "~/…"
+// are relative to the home directory, other relative paths are refused.
+func expandMountSource(source string) (string, error) {
+	source = strings.TrimSpace(source)
+	if source == "~" || strings.HasPrefix(source, "~/") {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", fmt.Errorf("expand %q: %w", source, err)
+		}
+		source = filepath.Join(home, strings.TrimPrefix(source, "~"))
+	}
+	if !filepath.IsAbs(source) {
+		return "", fmt.Errorf("%q is not an absolute path: give /… or ~/…", source)
+	}
+	return filepath.Clean(source), nil
 }
 
 // Review implements tui.Backend.

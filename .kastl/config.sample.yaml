@@ -109,7 +109,8 @@ run:
 #         Missing directories are created for the login user.
 #         absolute path: no "..", not /, /home, /var, the home or ~/src/<dir> itself, not .git or
 #         .kastl of a repository below ~/src, and not in /bin, /boot, /dev, /etc, /lib*, /proc,
-#         /root, /run, /sbin, /sys, /tmp, /usr, /var/lib, /var/log, /var/run, /var/tmp.
+#         /root, /run, /sbin, /sys, /tmp, /usr, /var/lib, /var/log, /var/run, /var/tmp; not /mnt
+#         and not in /mnt/host (where kastl mount mounts).
 # readonly: default true. Writable mounts let the VM change host files without review,
 #           so prefer ignored directories such as build/. They must not contain Git
 #           repositories: kastl start refuses them, and kastl renames those the VM creates.

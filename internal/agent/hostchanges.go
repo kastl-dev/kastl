@@ -70,6 +70,8 @@ type changeShare struct {
 // watchers (inotify, fanotify) in the guest.
 type hostChanges struct {
 	logger *slog.Logger
+	// mx guards shares: runtime mounts come and go while the VM runs.
+	mx     sync.RWMutex
 	shares map[string]*changeShare
 }
 
@@ -78,24 +80,47 @@ type hostChanges struct {
 func newHostChanges(logger *slog.Logger, mounted []mountedShare) *hostChanges {
 	logger = logger.With("component", "host-changes")
 	c := &hostChanges{logger: logger, shares: make(map[string]*changeShare)}
-
 	for _, m := range mounted {
-		notifier := fuseNotifier{root: m.Target, mountID: m.MountID}
-		share := &changeShare{notifier: notifier}
-		c.shares[m.Tag] = share
-
-		err := notifier.probe()
-		if err != nil {
-			share.unsupported = true
-			logger.Warn("host changes are not reported to file watchers in the guest", "target", m.Target, "err", err)
-			continue
-		}
-		if !m.ReadOnly {
-			share.echoes = newEchoFilter(echoWindow, time.Now)
-			watchGuestChanges(logger, m.Target, share.echoes)
-		}
+		c.add(m)
 	}
 	return c
+}
+
+// add prepares a mounted share for host changes (also one mounted while the VM runs).
+func (c *hostChanges) add(m mountedShare) {
+	notifier := fuseNotifier{root: m.Target, mountID: m.MountID}
+	share := &changeShare{notifier: notifier}
+	c.mx.Lock()
+	c.shares[m.Tag] = share
+	c.mx.Unlock()
+
+	err := notifier.probe()
+	if err != nil {
+		share.mx.Lock()
+		share.unsupported = true
+		share.mx.Unlock()
+		c.logger.Warn("host changes are not reported to file watchers in the guest", "target", m.Target, "err", err)
+		return
+	}
+	if !m.ReadOnly {
+		share.echoes = newEchoFilter(echoWindow, time.Now)
+		watchGuestChanges(c.logger, m.Target, share.echoes)
+	}
+}
+
+// remove forgets the share with the tag (an unmounted runtime mount).
+func (c *hostChanges) remove(tag string) {
+	c.mx.Lock()
+	defer c.mx.Unlock()
+	delete(c.shares, tag)
+}
+
+// share returns the share with the tag.
+func (c *hostChanges) share(tag string) (*changeShare, bool) {
+	c.mx.RLock()
+	defer c.mx.RUnlock()
+	share, ok := c.shares[tag]
+	return share, ok
 }
 
 // watchGuestChanges feeds the changes the guest makes below target into echoes. The
@@ -129,7 +154,7 @@ func (c *hostChanges) handler() http.HandlerFunc {
 			}
 		}
 
-		share, ok := c.shares[body.Tag]
+		share, ok := c.share(body.Tag)
 		if !ok {
 			http.Error(w, "unknown share", http.StatusNotFound)
 			return

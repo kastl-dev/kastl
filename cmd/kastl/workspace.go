@@ -568,3 +568,20 @@ func (w *workspace) requireClaimed() error {
 	}
 	return nil
 }
+
+// loginUserID returns the IDs of the guest login user from the image's /etc/passwd.
+func (w *workspace) loginUserID() (state.UserID, error) {
+	user, err := w.loginUser()
+	if err != nil {
+		return state.UserID{}, err
+	}
+	info, err := w.imageInfo()
+	if err != nil {
+		return state.UserID{}, err
+	}
+	id, ok := info.Users[user]
+	if !ok {
+		return state.UserID{}, fmt.Errorf("user %q not found in the image /etc/passwd (rebuild with 'kastl restart --rebuild')", user)
+	}
+	return id, nil
+}

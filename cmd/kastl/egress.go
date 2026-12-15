@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -251,13 +250,18 @@ func configCredentials(cfg *config.Config) []egress.Credential {
 	return credentials
 }
 
-// requireAgentLevel refuses to start a VM that needs agent level needed (seed.*AgentLevel:
-// host lists, credentials, host ports, registry logins) on a root disk whose guest agent
-// predates it: the agent would ignore what it does not know, e.g. start without network.
-func requireAgentLevel(info state.ImageInfo, needed int) error {
+// egressFeatures names what needs seed.EgressAgentLevel or seed.RegistryAgentLevel, for
+// requireAgentLevel.
+const egressFeatures = "network.internet lists, credentials, registry logins or network.hostPorts"
+
+// requireAgentLevel refuses features (described by features, for the message) that need agent
+// level needed (seed.*AgentLevel) on a root disk whose guest agent predates them: the agent
+// would ignore what it does not know, e.g. start without network, or lack a mode the host
+// runs.
+func requireAgentLevel(info state.ImageInfo, needed int, features string) error {
 	if info.AgentLevel < needed {
-		return errors.New("the root disk was built by an older kastl whose guest agent does not support " +
-			"network.internet lists, credentials, registry logins or network.hostPorts: run 'kastl restart --rebuild'")
+		return fmt.Errorf("the root disk was built by an older kastl whose guest agent does not support "+
+			"%s: rebuild the image with 'kastl restart --rebuild'", features)
 	}
 	return nil
 }

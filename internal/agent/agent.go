@@ -58,6 +58,12 @@ func budgetWait(now, deadline time.Time, limit, reserve time.Duration) time.Dura
 
 // Main is the entry point of the guest agent. It never returns when running as PID 1.
 func Main() {
+	// 'kastl cp' runs the binary in an SSH session of the login user. Never as init: the
+	// kernel passes unknown command line words to init as arguments.
+	if os.Getpid() != 1 && len(os.Args) == 2 && os.Args[1] == seed.ReceiveArg {
+		os.Exit(Receive(os.Stdin, os.Stderr))
+	}
+
 	logger := slog.New(slog.NewTextHandler(os.Stdout, nil)).With("component", "kastl-agent")
 
 	if os.Getpid() != 1 {
@@ -156,6 +162,9 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 	repoDir, repoErr := guestRepoDir(user, cfg.RepoHomePath)
 	shares, shareWarnings := setupShares(logger, cfg.Mounts, user, repoDir)
 	warnings.addAll(shareWarnings)
+	changes := newHostChanges(logger, shares)
+	// Before sshd: the tmpfs must be root's before the login user runs anything.
+	runtimeMounts := setupRuntimeMounts(logger, changes)
 	setupRuntimeConfig(cfg, warnings)
 	warnings.addAll(setupSubordinateIDs(user))
 
@@ -203,8 +212,7 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 	} else if repoDir != "" {
 		repo = newRepoStatus(logger.With("component", "repo-status"), userGitRunner(reaper, user, env, repoDir))
 	}
-	changes := newHostChanges(logger, shares)
-	go serveControl(logger, sv, warnings, repo, changes, shutdown.Request)
+	go serveControl(logger, sv, warnings, repo, changes, runtimeMounts, shutdown.Request)
 
 	logger.Info("guest ready", "user", user.Name, "ports", ports)
 	<-shutdown.Done()

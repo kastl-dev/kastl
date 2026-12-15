@@ -138,14 +138,18 @@ kastl start
           <h3><span class="step">5</span>Work in the VM</h3>
           <p>Open a shell, connect Zed over SSH or run Claude Code in a tmux session that survives
             disconnects, logged in with your Claude subscription that stays on the host. The VM has
-            no credentials and reaches the internet, or only the hosts you list, never your network.</p>
+            no credentials and reaches the internet, or only the hosts you list, never your network.
+            Hand it files from the host with <code>kastl cp</code>, or a folder read-only until it stops
+            with <code>kastl mount</code>.</p>
         </div>
         <div class="window">
           <div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
           {{highlight "sh" `
-kastl shell    # a shell in the VM
-kastl zed      # Zed, connected over SSH
-kastl claude   # Claude Code in tmux
+kastl shell                # a shell in the VM
+kastl zed                  # Zed, connected over SSH
+kastl claude               # Claude Code in tmux
+kastl cp data/ data/       # host files into the VM
+kastl mount ~/src/other    # read-only at /mnt/host/other
 `}}
         </div>
       </li>
@@ -173,7 +177,7 @@ kastl merge    # review, then fast-forward
     <h2 id="overview" class="section-title">All VMs at a glance</h2>
     <p class="section-lead"><code>kastl ui</code> (or just <code>kastl</code>) shows every VM with its
       status, resources, mounts and what waits to be pushed or reviewed. Single keys start a shell,
-      Claude Code or Zed, push, fetch and open the merge review.</p>
+      Claude Code or Zed, push, fetch, open the merge review and mount host folders on the fly.</p>
     {{template "tui"}}
     <p><a class="more" href="/docs/guide/#the-overview-ui">Badges and keys of the overview UI →</a></p>
   </div>
@@ -193,7 +197,7 @@ kastl merge    # review, then fast-forward
       <li><strong>Untrusted config.</strong> <code>.kastl/config.yaml</code> comes back with <code>kastl fetch</code> too. It cannot run host commands, read host variables or reach host paths outside the project.</li>
       <li><strong>Internet only.</strong> The VM never reaches the LAN, VPNs or the host, or only the hosts you list. SSH and forwarded ports use vsock, not the network.</li>
       <li><strong>Host-only settings.</strong> Resources, secrets, extra mounts and GPUs live in a local override no commit can change.</li>
-      <li><strong>Read-only mounts by default.</strong> A writable mount must not contain a git repository.</li>
+      <li><strong>Read-only mounts by default.</strong> A writable mount must not contain a git repository. <code>kastl mount</code> adds read-only mounts from the host only, never stored, gone when the VM stops.</li>
       <li><strong>Safe terminal output.</strong> Commit messages, paths and branch names from the VM are neutralized before they reach your terminal.</li>
     </ul>
   </div>
@@ -266,7 +270,7 @@ kastl setup                  # once: include the kastl hosts in ~/.ssh/config
     <p class="note">Requires <code>/dev/kvm</code> (user in group <code>kvm</code>, kernel 5.11 or newer),
       <code>podman</code>, <code>mkfs.ext4</code>, <code>unshare</code>, <code>mount</code>, <code>find</code>,
       <code>ssh</code> and <code>git</code>; with internet access a recent <code>passt</code> and nftables,
-      with mounts <code>virtiofsd</code>. <code>kastl build</code> and <code>kastl start</code> report everything missing at once.</p>
+      with mounts (also <code>kastl mount</code>) <code>virtiofsd</code>. <code>kastl build</code> and <code>kastl start</code> report everything missing at once.</p>
   </div>
 </section>
 
@@ -285,9 +289,12 @@ kastl setup                  # once: include the kastl hosts in ~/.ssh/config
       <p class="help-group">Access:</p>
       <dl>
         <dt>claude</dt><dd>run Claude Code in the VM repository (in a tmux session that survives disconnects)</dd>
+        <dt>cp</dt><dd>copy host files and directories into the running VM</dd>
         <dt>exec</dt><dd>run a command in the VM repository</dd>
+        <dt>mount</dt><dd>mount a host directory read-only into the running VM until it stops</dd>
         <dt>shell</dt><dd>open a login shell in the VM repository (default: the VM of the current project)</dd>
         <dt>ssh-config</dt><dd>print the SSH config of the VM</dd>
+        <dt>unmount</dt><dd>remove a mount of 'kastl mount' from the running VM</dd>
         <dt>zed</dt><dd>open the VM repository in Zed over SSH</dd>
       </dl>
 

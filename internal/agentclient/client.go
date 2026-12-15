@@ -17,6 +17,7 @@ import (
 
 	"github.com/kastl-dev/kastl/internal/fswatch"
 	"github.com/kastl-dev/kastl/internal/seed"
+	"github.com/kastl-dev/kastl/internal/termsafe"
 	"github.com/kastl-dev/kastl/internal/vsock"
 )
 
@@ -31,6 +32,9 @@ type StatusError struct {
 	Path   string
 	Code   int
 	Status string
+	// Message is the start of the response body, neutralized for terminals (termsafe.Line):
+	// the agent's reason, untrusted. Error does not include it.
+	Message string
 }
 
 // Error returns a description of the failed request.
@@ -48,6 +52,8 @@ const (
 	maxResponseBytes = 1 << 20
 	// maxResponseHeaderBytes bounds the response headers; the agent sends a few short ones.
 	maxResponseHeaderBytes = 64 << 10
+	// maxErrorMessageBytes bounds StatusError.Message.
+	maxErrorMessageBytes = 200
 )
 
 // Client is a client for the agent control API. Every request waits at most 5 s (the
@@ -271,7 +277,8 @@ func (c *Client) do(ctx context.Context, timeout time.Duration, method, path str
 		return nil, fmt.Errorf("agent response %s exceeds %d bytes", path, maxResponseBytes)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, &StatusError{Method: method, Path: path, Code: resp.StatusCode, Status: resp.Status}
+		message := strings.TrimSpace(string(body[:min(len(body), maxErrorMessageBytes)]))
+		return nil, &StatusError{Method: method, Path: path, Code: resp.StatusCode, Status: resp.Status, Message: termsafe.Line(message)}
 	}
 	return body, nil
 }

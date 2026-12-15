@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/kastl-dev/kastl/internal/seed"
 )
 
 // protectedDirs are workspace directories that must never be shared into the VM:
@@ -19,18 +21,20 @@ func protectedDirs() []string {
 
 // reservedTargets returns guest paths that must not be shadowed by mounts, neither
 // themselves nor anything below them: the system, the API filesystems, root's home and
-// state the guest manages itself (/var/tmp is cleaned daily by the agent).
+// state the guest manages itself (/var/tmp is cleaned daily by the agent, seed.RuntimeMountDir
+// holds the mounts of kastl mount).
 func reservedTargets() []string {
 	return []string{
 		"/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root",
 		"/run", "/sbin", "/sys", "/tmp", "/usr", "/var/lib", "/var/log", "/var/run", "/var/tmp",
+		seed.RuntimeMountDir, // kastl mount
 	}
 }
 
 // reservedExactTargets returns guest directories that must not be mount points themselves
 // although their subdirectories may be (e.g. /var/cache/x, /home/<user>/cache).
 func reservedExactTargets() []string {
-	return []string{"/", "/home", "/var"}
+	return []string{"/", "/home", "/var", filepath.Dir(seed.RuntimeMountDir)} // /mnt would hide kastl mount
 }
 
 // guestRepoParent is the directory below the guest user's home that holds the repository
@@ -627,15 +631,78 @@ func isOrLiesIn(path, dir string) (bool, error) {
 // contains or lies in one of kastl's own directories (kastlDirs): they hold the keys and disks of
 // all VMs and the overrides; a VM that could write its override would grant itself any mount.
 func checkNotKastlDir(source, realPath string, kastlDirs []string) error {
+	realDir, err := kastlDirOverlap(realPath, kastlDirs)
+	if err != nil {
+		return err
+	}
+	if realDir != "" {
+		return fmt.Errorf("mount source %q is, contains or lies in kastl's own directory %q", source, realDir)
+	}
+	return nil
+}
+
+// kastlDirOverlap returns the resolved one of kastlDirs that the resolved path realPath is,
+// contains or lies in (by name or by identity, see sameOrNested), or "" if there is none.
+func kastlDirOverlap(realPath string, kastlDirs []string) (string, error) {
 	for _, dir := range kastlDirs {
 		realDir := resolveExisting(dir)
 		overlaps, err := sameOrNested(realPath, realDir)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if overlaps {
-			return fmt.Errorf("mount source %q is, contains or lies in kastl's own directory %q", source, realDir)
+			return realDir, nil
 		}
 	}
-	return nil
+	return "", nil
+}
+
+// OutsideKastlDirs resolves the symlinks of the host path and returns the result. It fails if
+// the path is, contains or lies in one of kastl's own directories (kastlDirs: keys and disks
+// of all VMs, overrides with their environment, Claude logins), like a mount source of the
+// local override: 'kastl cp' must not hand them to a VM either.
+func OutsideKastlDirs(path string, kastlDirs []string) (string, error) {
+	realPath, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q: %w", path, err)
+	}
+	realPath, err = filepath.Abs(realPath)
+	if err != nil {
+		return "", fmt.Errorf("resolve %q: %w", path, err)
+	}
+	realDir, err := kastlDirOverlap(realPath, kastlDirs)
+	if err != nil {
+		return "", err
+	}
+	if realDir != "" {
+		return "", fmt.Errorf("%q is, contains or lies in kastl's own directory %q", path, realDir)
+	}
+	return realPath, nil
+}
+
+// RuntimeMountSource resolves the host directory of a share added while the VM runs
+// ('kastl mount') and returns it. Such a share is read-only and follows the rules of a mount
+// of the local override (hostMountSource): it must exist and must not be the project folder,
+// above it or in its .git or .kastl, nor in any .git, nor be, contain or lie in kastl's own
+// directories. Like a read-only mount of the config, it must neither be nor lie in a
+// writable mount of the VM (writableSources, resolved): the VM could change what it reads.
+func RuntimeMountSource(workspaceDir, source string, kastlDirs, writableSources []string) (string, error) {
+	if !filepath.IsAbs(source) {
+		return "", fmt.Errorf("mount source %q is not an absolute path", source)
+	}
+	readOnly := true
+	realPath, err := hostMountSource(workspaceDir, Mount{Source: source, Target: "/", ReadOnly: &readOnly, Host: true}, kastlDirs)
+	if err != nil {
+		return "", err
+	}
+	for _, writable := range writableSources {
+		inside, err := isOrLiesIn(realPath, writable)
+		if err != nil {
+			return "", err
+		}
+		if inside {
+			return "", fmt.Errorf("mount source %q is or lies in the writable mount %q of the VM", source, writable)
+		}
+	}
+	return realPath, nil
 }

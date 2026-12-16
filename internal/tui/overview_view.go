@@ -238,7 +238,7 @@ func (o *Overview) cancelDialog() (string, []button, int) {
 func (o *Overview) stopDialog() (string, []button, int) {
 	body := []string{
 		"Stop " + lipgloss.NewStyle().Foreground(o.pal.accent).Bold(true).Render(o.stop.vm) + "?",
-		"Shells, Claude Code and every other process in the VM end.",
+		"Shells and every other process in the VM end.",
 	}
 	body = append(body, o.syncNotes(o.infos[o.stop.vm])...)
 	return dialog("Stop · "+o.stop.vm, body,
@@ -312,7 +312,7 @@ func (o *Overview) restartDialog() (string, []button, int) {
 	}
 	body := []string{
 		"Restart " + lipgloss.NewStyle().Foreground(o.pal.accent).Bold(true).Render(prompt.vm) + "?",
-		"Shells, Claude Code and every other process in the VM end.",
+		"Shells and every other process in the VM end.",
 	}
 	body = append(body, o.syncNotes(o.infos[prompt.vm])...)
 	body = append(body, "",
@@ -1027,8 +1027,6 @@ func actionButton(action string, vm inventory.VM) button {
 		return button{key: "b", label: "build", action: action}
 	case ActionShell:
 		return button{key: "s", label: "shell", action: action}
-	case ActionClaude:
-		return button{key: "C", label: "claude", action: action}
 	case ActionConfig:
 		return button{key: "c", label: "config", action: action}
 	case ActionZed:
@@ -1065,7 +1063,7 @@ func (o *Overview) overviewHelp() []string {
 		" Panels   1 VMs · 2 details · 3 output · tab / ←→ switch · mouse click",
 		" Move     ↑↓ (j/k) select VM / scroll output · pgup/pgdn · mouse wheel",
 		"",
-		" VM       S start / stop · R restart (option: rebuild) · s shell · C Claude Code (tmux) · " + zed,
+		" VM       S start / stop · R restart (option: rebuild) · s shell · " + zed,
 		"          c edit local config override · stop and restart ask first",
 		"          T finish start: setup of a running VM whose start was cancelled or failed",
 		"          a cancel the running start, build, fetch, push or zed (like Ctrl-C)",

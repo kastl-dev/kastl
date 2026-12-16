@@ -267,7 +267,7 @@ func (b uiBackend) Command(action string, vm *inventory.VM) (*exec.Cmd, error) {
 		}
 		return cmd, nil
 	case tui.ActionStart, tui.ActionStop, tui.ActionRestart, tui.ActionRecreate,
-		tui.ActionFetch, tui.ActionPush, tui.ActionPushSwitch, tui.ActionZed, tui.ActionClaude, tui.ActionConfig:
+		tui.ActionFetch, tui.ActionPush, tui.ActionPushSwitch, tui.ActionZed, tui.ActionConfig:
 		if vm.Workspace == "" {
 			return nil, fmt.Errorf("VM %s has no project folder", vm.Name)
 		}

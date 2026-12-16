@@ -713,7 +713,7 @@ to request one.
   neutralized again with `termsafe` so a paste carries no control sequences. The header shows the
   kastl version (`internal/version`: set by `task build` via `-ldflags -X`, else the Go VCS stamp;
   `kastl version`). Actions run the `kastl` binary itself in the background (one job per VM, output
-  in [3]); `shell`/`claude`/`config` suspend the TUI. `kastl ui --host <ssh-host>` only runs
+  in [3]); `shell`/`config` suspend the TUI. `kastl ui --host <ssh-host>` only runs
   `ssh -t -- <host> "$SHELL" -lc 'exec kastl ui'` (login shell for `~/.local/bin`; host checked
   against `sshHostPattern`, never starting with `-`): no remote backend, everything stays on that
   host. In an SSH session without `DISPLAY`/`WAYLAND_DISPLAY` (`sshSessionWithoutDisplay`) the UI
@@ -770,11 +770,6 @@ to request one.
   `uiBackend.MountCommand` expands `~/` and refuses relative paths (the UI's working directory
   means nothing to the user), then runs `kastl --vm <id> mount` as a job. `U` lists the mounts of
   `kastl mount` (arrows, 1–9; `f` toggles `--force`) and runs `kastl unmount`.
-- `kastl claude [-- args]` (`C` in `kastl ui`) runs Claude Code over SSH in the VM repository
-  (`claudeScript`): inside the tmux session `claude` (`new-session -A`, survives disconnects) when
-  the guest has tmux and stdin is a terminal, otherwise directly. Installed by the user's
-  Containerfile (system-wide, not `~/.local`, snippet in docs/guide.md); credentials only in the guest or
-  the local override, never in the repo config.
 - `P` runs `git push <remote> <commit>:refs/heads/<b>` (explicit: the confirmed commit to the branch
   of the same name, like push.default=simple; refused if branch, commit or upstream changed, and
   left to the terminal for an upstream of another name or a different pushRemote) after a

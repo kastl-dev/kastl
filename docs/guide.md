@@ -216,7 +216,7 @@ unmounted drive), also a running one. Its commits cannot be backed up then.
 
 `kastl ui` (also plain `kastl` in a terminal) shows all VMs with their details (SSH, forwards,
 mounts, new VM commits), their output and logs. Single keys or the mouse run the actions: start,
-stop, restart, build, destroy, shell, Claude Code (`C`), Zed, push, fetch, review & merge, the local
+stop, restart, build, destroy, shell, Zed, push, fetch, review & merge, the local
 override, prune, `git push` to origin (`P`, after a confirmation), and
 [mounts on the fly](#mounting-host-folders-on-the-fly) (`M` mount, `U` unmount).
 
@@ -263,7 +263,7 @@ desktop, e.g. over a VPN such as NetBird. Whoever may log in to the desktop reac
 anyway, so that login is the only gate.
 
 **Terminal only:** nothing to set up. `kastl ui --host desktop` (or `ssh -t desktop kastl ui`)
-shows the UI of the desktop, including shell, Claude Code and the merge review. Forwarded ports
+shows the UI of the desktop, including shell and the merge review. Forwarded ports
 (`network.forwardPorts`) listen on the desktop's `127.0.0.1`; reach them with
 `ssh -N -L 8080:127.0.0.1:8080 desktop`.
 
@@ -305,28 +305,20 @@ at once. To remove the access on the laptop, delete `~/.ssh/config.d/kastl-remot
 
 ## Claude Code in the VM
 
-`kastl claude` runs [Claude Code](https://code.claude.com/docs) in the VM repository.
-
-- If the image has `tmux`, claude runs in the tmux session `claude`. Closing the terminal (or
-  `Ctrl-b d`) only detaches; the next `kastl claude` attaches again. `--no-tmux` starts claude
-  directly instead.
-- Arguments after `--` go to claude (`kastl claude -- --continue`). They are ignored when attaching
-  to a running session.
-- Without a terminal (`kastl claude -- -p "…" < file`) claude always runs directly.
-
-Claude Code must be installed in the image, and the VM needs the internet (with a [host
-list](#only-some-hosts), the hosts of a `claude` credential are always allowed). On Alpine:
+Run [Claude Code](https://code.claude.com/docs) in the VM like any other tool: `kastl shell`, then
+`claude`, or without a terminal `kastl exec claude -p "…" < file`. It must be installed in the
+image, and the VM needs the internet (with a [host list](#only-some-hosts), the hosts of a
+`claude` credential are always allowed). On Alpine:
 
 ```dockerfile
-# Claude Code for 'kastl claude', from Anthropic's apk repository (key pinned by SHA256).
-# tmux keeps the session alive when the terminal closes; 'kastl claude' attaches again.
+# Claude Code from Anthropic's apk repository (key pinned by SHA256).
 # Log in with your subscription kept on the host (credentials, see below).
 RUN wget -q -O /etc/apk/keys/claude-code.rsa.pub \
         https://downloads.claude.ai/keys/claude-code.rsa.pub \
     && echo "395759c1f7449ef4cdef305a42e820f3c766d6090d142634ebdb049f113168b6  /etc/apk/keys/claude-code.rsa.pub" \
         | sha256sum -c - \
     && echo "https://downloads.claude.ai/claude-code/apk/stable" >> /etc/apk/repositories \
-    && apk add --no-cache claude-code tmux
+    && apk add --no-cache claude-code
 ```
 
 > [!TIP]
@@ -344,7 +336,7 @@ credentials:
     service: claude
 ```
 
-Then `kastl restart`, run `kastl claude` and log in once with `/login`: open the printed URL on the
+Then `kastl restart`, run `claude` in `kastl shell` and log in once with `/login`: open the printed URL on the
 host and paste the code back. The login stays on the host (`~/.local/share/kastl/credentials/`),
 shared by all your VMs that have this credential. The VM only gets placeholder tokens, and kastl's
 [egress proxy](#credentials) puts the real token into Claude's requests on the way out. A VM, even

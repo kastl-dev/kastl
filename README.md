@@ -61,7 +61,7 @@ RUN apk add --no-cache openssh-server git \
 USER dev
 EOF
 kastl start                  # build the image, boot the VM, copy the repository
-kastl shell                  # work in the VM (or: kastl zed, kastl claude)
+kastl shell                  # work in the VM (or: kastl zed)
 kastl merge                  # review the VM's commits, then fast-forward
 ```
 
@@ -87,7 +87,6 @@ kastl cp <path>... <dest>    # copy host files into the VM (relative: to the rep
 kastl mount [path] [-n name] # mount a host folder read-only at /mnt/host/<name> until stop
 kastl unmount <name> [-f]    # remove it again (without a path, mount lists them)
 kastl zed                    # open it in Zed over SSH
-kastl claude [-- args]       # Claude Code in a tmux session that survives disconnects
 kastl ssh-config             # SSH config of the VM
 
 # Repository

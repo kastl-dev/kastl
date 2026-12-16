@@ -196,7 +196,6 @@ func newApp() *grumble.App {
 	registerCopy(app)
 	registerMount(app)
 	registerZed(app)
-	registerClaude(app)
 	registerSSHConfig(app)
 	// Repository
 	registerSync(app)

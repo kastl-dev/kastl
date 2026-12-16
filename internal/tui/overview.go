@@ -48,11 +48,9 @@ const (
 	ActionPushSwitch = "push --switch"
 	ActionZed        = "zed"
 	ActionShell      = "shell"
-	// ActionClaude runs Claude Code in the VM repository (kastl claude), like a shell.
-	ActionClaude = "claude"
-	ActionConfig = "config"
-	ActionPrune  = "prune"
-	ActionDryRun = "prune-preview"
+	ActionConfig     = "config"
+	ActionPrune      = "prune"
+	ActionDryRun     = "prune-preview"
 
 	// ActionGitPush pushes the current host branch to its upstream (e.g. origin) with git.
 	ActionGitPush = "git-push"
@@ -768,7 +766,7 @@ func overviewKeys() map[string]string {
 		"1": actFocus1, "2": actFocus2, "3": actFocus3,
 		"tab": actNextFocus, "shift+tab": actPrevFocus, "right": actNextFocus, "left": actPrevFocus,
 		"S": actStartStop, "T": ActionStart, "R": ActionRestart, "D": ActionDestroy, "b": ActionBuild,
-		"s": ActionShell, "C": ActionClaude, "z": ActionZed, "p": ActionPush, "P": ActionGitPush, "f": ActionFetch, "c": ActionConfig,
+		"s": ActionShell, "z": ActionZed, "p": ActionPush, "P": ActionGitPush, "f": ActionFetch, "c": ActionConfig,
 		"m": actReview, "enter": actReview,
 		"M": ActionMount, "U": ActionUnmount,
 		"x": actPrune, "r": actRefresh, "l": actLogs, "a": actCancelJob, "!": actMouse, "y": actCopy,
@@ -868,7 +866,7 @@ func (o *Overview) do(action string) tea.Cmd {
 		o.askStop()
 	case ActionFetch, ActionPush, ActionZed:
 		return o.runVMJob(action, nil)
-	case ActionShell, ActionClaude, ActionConfig:
+	case ActionShell, ActionConfig:
 		return o.runInteractive(action)
 	case ActionDestroy:
 		o.askDestroy()
@@ -1056,9 +1054,9 @@ func vmStateActions(vm inventory.VM) []string {
 		return []string{ActionDestroy}
 	case vm.Running() && vm.SetupPending:
 		// The start that booted the VM did not finish: starting again completes it.
-		return []string{ActionStart, ActionStop, ActionRestart, ActionShell, ActionClaude, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig, ActionMount, ActionUnmount}
+		return []string{ActionStart, ActionStop, ActionRestart, ActionShell, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig, ActionMount, ActionUnmount}
 	case vm.Running():
-		return []string{ActionStop, ActionRestart, ActionShell, ActionClaude, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig, ActionMount, ActionUnmount}
+		return []string{ActionStop, ActionRestart, ActionShell, ActionZed, ActionPush, ActionFetch, actReview, ActionGitPush, ActionConfig, ActionMount, ActionUnmount}
 	default:
 		return []string{ActionStart, ActionBuild, actReview, ActionGitPush, ActionConfig, ActionDestroy}
 	}
@@ -1377,8 +1375,8 @@ func (o *Overview) dropPendingReview(name string) {
 	}
 }
 
-// runInteractive suspends the UI for an interactive action of the selected VM: a shell,
-// Claude Code, or the editor for its local config override.
+// runInteractive suspends the UI for an interactive action of the selected VM: a shell or
+// the editor for its local config override.
 func (o *Overview) runInteractive(action string) tea.Cmd {
 	vm, ok := o.vmFor(action)
 	if !ok || o.busy(vm.Name) {

@@ -372,14 +372,14 @@ func TestOverviewFooterDependsOnVMState(t *testing.T) {
 		{
 			name:    "running VM",
 			vm:      "proj",
-			want:    []string{"S stop", "R restart", "s shell", "C claude", "z zed", "p push", "f fetch", "m review & merge", "c config"},
+			want:    []string{"S stop", "R restart", "s shell", "z zed", "p push", "f fetch", "m review & merge", "c config"},
 			notWant: []string{"S start", "b build", "D destroy"},
 		},
 		{
 			name:    "stopped VM",
 			vm:      "idle",
 			want:    []string{"S start", "b build", "m review (last fetch)", "c config", "D destroy"},
-			notWant: []string{"S stop", "s shell", "C claude", "p push"},
+			notWant: []string{"S stop", "s shell", "p push"},
 		},
 		{
 			name:    "orphaned VM",
@@ -413,7 +413,6 @@ func TestOverviewRefusesUnavailableActions(t *testing.T) {
 		{name: "build running VM", vm: "proj", key: "b", wantStatus: "VM proj is running"},
 		{name: "push stopped VM", vm: "idle", key: "p", wantStatus: "VM idle is not running"},
 		{name: "shell stopped VM", vm: "idle", key: "s", wantStatus: "VM idle is not running"},
-		{name: "claude stopped VM", vm: "idle", key: "C", wantStatus: "VM idle is not running"},
 		{name: "start orphaned VM", vm: "old", key: "S", wantStatus: "VM old is orphaned – D destroys it, x prunes all orphaned VMs"},
 	}
 	for _, tt := range tests {

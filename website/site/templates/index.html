@@ -25,7 +25,7 @@
       <div class="terminal-bar"><span></span><span></span><span></span><b>~/myproject</b></div>
       {{highlight "sh" `
 kastl start    # boot the VM, copy the repo
-kastl claude   # work in the VM
+kastl shell    # work in the VM
 kastl zed      # or open it in Zed
 kastl merge    # review, then fast-forward
 `}}
@@ -136,9 +136,9 @@ kastl start
       <li class="timeline-step">
         <div class="timeline-text">
           <h3><span class="step">5</span>Work in the VM</h3>
-          <p>Open a shell, connect Zed over SSH or run Claude Code in a tmux session that survives
-            disconnects, logged in with your Claude subscription that stays on the host. The VM has
-            no credentials and reaches the internet, or only the hosts you list, never your network.
+          <p>Open a shell, connect Zed over SSH or run Claude Code, logged in with your Claude
+            subscription that stays on the host. The VM has no credentials and reaches the
+            internet, or only the hosts you list, never your network.
             Hand it files from the host with <code>kastl cp</code>, or a folder read-only until it stops
             with <code>kastl mount</code>.</p>
         </div>
@@ -147,7 +147,6 @@ kastl start
           {{highlight "sh" `
 kastl shell                # a shell in the VM
 kastl zed                  # Zed, connected over SSH
-kastl claude               # Claude Code in tmux
 kastl cp data/ data/       # host files into the VM
 kastl mount ~/src/other    # read-only at /mnt/host/other
 `}}
@@ -176,8 +175,8 @@ kastl merge    # review, then fast-forward
   <div class="wrap">
     <h2 id="overview" class="section-title">All VMs at a glance</h2>
     <p class="section-lead"><code>kastl ui</code> (or just <code>kastl</code>) shows every VM with its
-      status, resources, mounts and what waits to be pushed or reviewed. Single keys start a shell,
-      Claude Code or Zed, push, fetch, open the merge review and mount host folders on the fly.</p>
+      status, resources, mounts and what waits to be pushed or reviewed. Single keys start a shell or
+      Zed, push, fetch, open the merge review and mount host folders on the fly.</p>
     {{template "tui"}}
     <p><a class="more" href="/docs/guide/#the-overview-ui">Badges and keys of the overview UI →</a></p>
   </div>
@@ -219,8 +218,8 @@ kastl merge    # review, then fast-forward
       </div>
       <div class="card">
         <h3>Editors and agents</h3>
-        <p><code>kastl zed</code> opens the project in Zed over SSH, <code>kastl claude</code> starts
-          Claude Code in the VM, with your subscription login kept on the host.</p>
+        <p><code>kastl zed</code> opens the project in Zed over SSH. Claude Code in the VM uses
+          your subscription login, kept on the host.</p>
       </div>
       <div class="card">
         <h3>Overview UI</h3>
@@ -288,7 +287,6 @@ kastl setup                  # once: include the kastl hosts in ~/.ssh/config
 
       <p class="help-group">Access:</p>
       <dl>
-        <dt>claude</dt><dd>run Claude Code in the VM repository (in a tmux session that survives disconnects)</dd>
         <dt>cp</dt><dd>copy host files and directories into the running VM</dd>
         <dt>exec</dt><dd>run a command in the VM repository</dd>
         <dt>mount</dt><dd>mount a host directory read-only into the running VM until it stops</dd>

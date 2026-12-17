@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -38,6 +39,9 @@ type fakeBackend struct {
 	pushes []GitPush
 	// terminal records what commands run on the terminal (exec) printed there.
 	terminal bytes.Buffer
+	// infoSelected records the VMs Info was called for as selected (Info runs in parallel).
+	infoSelected   []string
+	infoSelectedMu sync.Mutex
 }
 
 // exec runs a command like tea.Exec, but synchronously and with f.terminal as terminal.
@@ -52,7 +56,12 @@ func (f *fakeBackend) exec(c tea.ExecCommand, fn tea.ExecCallback) tea.Cmd {
 
 func (f *fakeBackend) Scan(context.Context) (*inventory.Inventory, error) { return f.inv, nil }
 
-func (f *fakeBackend) Info(_ context.Context, vm inventory.VM, _ bool) VMInfo {
+func (f *fakeBackend) Info(_ context.Context, vm inventory.VM, selected bool) VMInfo {
+	if selected {
+		f.infoSelectedMu.Lock()
+		f.infoSelected = append(f.infoSelected, vm.Name)
+		f.infoSelectedMu.Unlock()
+	}
 	info, ok := f.infos[vm.Name]
 	if !ok {
 		return UnknownVMInfo()
@@ -1584,4 +1593,39 @@ func (f *fakeBackend) UnmountCommand(vm inventory.VM, name string, force bool) (
 	}
 	f.actions = append(f.actions, call)
 	return exec.Command("sh", "-c", "echo unmounted"), nil
+}
+
+func TestOverviewInitialSelection(t *testing.T) {
+	tests := []struct {
+		name      string
+		opts      Options
+		want      string
+		wantFresh []string
+	}{
+		{name: "none", want: "proj"},
+		{name: "workspace", opts: Options{SelectWorkspace: "/work/idle"}, want: "idle", wantFresh: []string{"idle"}},
+		{name: "vm flag", opts: Options{SelectVM: "old", SelectWorkspace: "/work/idle"}, want: "old", wantFresh: []string{"old"}},
+		{name: "unknown vm falls back to workspace", opts: Options{SelectVM: "nope", SelectWorkspace: "/work/idle"},
+			want: "idle", wantFresh: []string{"idle"}},
+		{name: "unknown workspace", opts: Options{SelectWorkspace: "/elsewhere"}, want: "proj"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			b := &fakeBackend{inv: newFakeInventory(t)}
+			o := NewOverview(b, tt.opts)
+			o.Update(tea.WindowSizeMsg{Width: 140, Height: 32})
+			drive(t, o, o.scan())
+
+			vm, ok := o.selected()
+			require.True(t, ok)
+			assert.Equal(t, tt.want, vm.Name)
+			assert.Equal(t, tt.wantFresh, b.infoSelected, "the first scan fetches the preselected VM's details fresh")
+
+			// Only once: later scans keep the user's choice.
+			selectByName(t, o, "proj")
+			drive(t, o, o.scan())
+			vm, _ = o.selected()
+			assert.Equal(t, "proj", vm.Name)
+		})
+	}
 }

@@ -47,11 +47,26 @@ func registerUI(app *grumble.App) {
 			if err != nil {
 				return fmt.Errorf("locate kastl executable: %w", err)
 			}
-			opts := tui.Options{Version: version.String(), WithoutZed: sshSessionWithoutDisplay(os.Getenv)}
+			opts := tui.Options{Version: version.String(), WithoutZed: sshSessionWithoutDisplay(os.Getenv),
+				SelectVM: vmFlag(c), SelectWorkspace: currentWorkspace()}
 			return tui.RunOverview(uiBackend{self: self, gpuModels: gpu.NewModelCache(gpu.RealHost()), hostStatus: newHostStatusCache(),
 				otherBranches: newOtherBranchesCache()}, opts)
 		},
 	})
+}
+
+// currentWorkspace returns the canonical project folder containing the current directory,
+// or "" outside a project: the UI selects its VM first.
+func currentWorkspace() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return "" // Only a preselection: without it, the UI selects the first VM.
+	}
+	dir, err := config.FindWorkspace(cwd)
+	if err != nil {
+		return "" // Not in a project (or unreadable): nothing to preselect.
+	}
+	return state.CanonicalWorkspace(dir)
 }
 
 // flagHost names the SSH host whose UI 'kastl ui' shows.

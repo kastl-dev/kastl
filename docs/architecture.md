@@ -705,7 +705,9 @@ to request one.
   from the global flag `--vm`/`-v` (`loadWorkspace(vmFlag(c))`), resolved through the workspace
   binding (`<data>/workspace`; the ID is validated before it becomes a path). `defaultArgs` moves
   the flag in front of the command (grumble only parses app flags there), never past `--`.
-  `kastl ui` passes `--vm` explicitly to every action it runs.
+  `kastl ui` passes `--vm` explicitly to every action it runs. It starts with the VM of `--vm`,
+  else the first VM bound to the (canonical) project folder of the current directory, selected
+  (`tui.Options.SelectVM`/`SelectWorkspace`, applied once, after the first scan that finds VMs).
 - `kastl ui` (Bubble Tea, lazygit-like): panels [1] VMs, [2] details, [3] output/daemon log/console
   log; single-key actions with a clickable key bar that only shows what is possible for the selected
   VM. `!` releases the mouse to the terminal (`MouseModeNone`, select text without Shift) until

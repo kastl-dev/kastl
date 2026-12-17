@@ -527,6 +527,10 @@ type Overview struct {
 	version string
 	// withoutZed hides the Zed action (see Options.WithoutZed).
 	withoutZed bool
+	// initialName and initialWorkspace pick the VM selected after the first scan that finds
+	// VMs (see Options.SelectVM); initialSelected is set once that scan was applied.
+	initialName, initialWorkspace string
+	initialSelected               bool
 }
 
 // Options configures the overview.
@@ -536,12 +540,18 @@ type Options struct {
 	// WithoutZed hides the Zed action: in an SSH session without a display, Zed would open
 	// on the host running the UI instead of the computer the user sits at.
 	WithoutZed bool
+	// SelectVM names the VM to select initially (kastl --vm <id> ui), if it exists.
+	SelectVM string
+	// SelectWorkspace is the canonical project folder whose VM to select initially if
+	// SelectVM is empty or not found ('kastl ui' run inside a project).
+	SelectWorkspace string
 }
 
 // NewOverview creates the overview.
 func NewOverview(backend Backend, opts Options) *Overview {
 	return &Overview{
 		backend: backend, version: opts.Version, withoutZed: opts.WithoutZed,
+		initialName: opts.SelectVM, initialWorkspace: opts.SelectWorkspace,
 		pal: defaultPalette(), now: time.Now, focus: paneVMs,
 		infos: make(map[string]VMInfo), cpu: make(map[string]float64), prevRes: make(map[string]inventory.Resources),
 		outputs: make(map[string]*output), jobs: make(map[string]*job), merging: make(map[string]bool),
@@ -582,12 +592,21 @@ func (o *Overview) scan() tea.Cmd {
 	if vm, ok := o.selected(); ok {
 		selected = vm.Name
 	}
+	initial := !o.initialSelected
+	initialName, initialWorkspace := o.initialName, o.initialWorkspace
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
 		defer cancel()
 		inv, err := backend.Scan(ctx)
 		if err != nil || inv == nil {
 			return scanMsg{inv: inv, err: err}
+		}
+		if initial {
+			// The VM selected once this scan is applied gets the fresh details.
+			i := initialVM(inv.VMs, initialName, initialWorkspace)
+			if i >= 0 {
+				selected = inv.VMs[i].Name
+			}
 		}
 		// In parallel: one after another, a few slow VMs (e.g. a guest that does not
 		// answer) used up the scan timeout and the later ones came back unknown.
@@ -666,6 +685,13 @@ func (o *Overview) update(msg tea.Msg) tea.Cmd {
 			o.vm = min(o.vm, max(len(o.inv.VMs)-1, 0))
 			if hadPrev {
 				i := slices.IndexFunc(o.inv.VMs, func(vm inventory.VM) bool { return vm.Name == prev.Name })
+				if i >= 0 {
+					o.vm = i
+				}
+			}
+			if !o.initialSelected && len(o.inv.VMs) > 0 {
+				o.initialSelected = true
+				i := initialVM(o.inv.VMs, o.initialName, o.initialWorkspace)
 				if i >= 0 {
 					o.vm = i
 				}
@@ -1099,6 +1125,21 @@ func (o *Overview) startOrStop() string {
 		return ActionStop
 	}
 	return ActionStart
+}
+
+// initialVM returns the index of the VM named name, else of the first VM of the project
+// folder workspace, else -1.
+func initialVM(vms []inventory.VM, name, workspace string) int {
+	if name != "" {
+		i := slices.IndexFunc(vms, func(vm inventory.VM) bool { return vm.Name == name })
+		if i >= 0 {
+			return i
+		}
+	}
+	if workspace != "" {
+		return slices.IndexFunc(vms, func(vm inventory.VM) bool { return vm.Workspace == workspace })
+	}
+	return -1
 }
 
 // selected returns the selected VM.

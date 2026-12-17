@@ -218,7 +218,8 @@ unmounted drive), also a running one. Its commits cannot be backed up then.
 mounts, new VM commits), their output and logs. Single keys or the mouse run the actions: start,
 stop, restart, build, destroy, shell, Zed, push, fetch, review & merge, the local
 override, prune, `git push` to origin (`P`, after a confirmation), and
-[mounts on the fly](#mounting-host-folders-on-the-fly) (`M` mount, `U` unmount).
+[mounts on the fly](#mounting-host-folders-on-the-fly) (`M` mount, `U` unmount). Run inside a
+project, it starts with that project's VM selected; `kastl --vm <id>` selects that VM instead.
 
 - A running start, build, fetch, push or zed can be cancelled with `a` (like Ctrl-C).
 - `git push` runs on the terminal, so passphrase prompts work; Ctrl-C stops it.

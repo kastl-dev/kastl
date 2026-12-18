@@ -24,6 +24,7 @@ import (
 	"github.com/kastl-dev/kastl/internal/egress"
 	"github.com/kastl-dev/kastl/internal/gitguard"
 	"github.com/kastl-dev/kastl/internal/gpu"
+	"github.com/kastl-dev/kastl/internal/logcap"
 	"github.com/kastl-dev/kastl/internal/netfilter"
 	"github.com/kastl-dev/kastl/internal/seed"
 	"github.com/kastl-dev/kastl/internal/state"
@@ -122,6 +123,13 @@ type Spec struct {
 	// added while the VM runs.
 	GuestUID int `json:"guestUid,omitempty"`
 	GuestGID int `json:"guestGid,omitempty"`
+	// Log is the daemon log (the log path given to Spawn): the daemon writes its own output
+	// and that of its children to it, limited in size (CaptureOutput). Empty: the output
+	// stays where it goes (tests).
+	Log string `json:"log,omitempty"`
+	// ConsoleLog receives the guest serial console, read from VM.ConsoleSocket and limited
+	// in size. Empty: the console is not read (tests).
+	ConsoleLog string `json:"consoleLog,omitempty"`
 	// GuestShutdownTimeout replaces the default bound of a graceful guest power off and
 	// ClockSyncInterval the default interval of guest clock updates, if > 0. Only the
 	// end-to-end tests set them (see TimingFromEnv) to avoid waiting for the defaults.
@@ -175,6 +183,8 @@ type Daemon struct {
 	// readable after chExited is closed.
 	chExited  chan struct{}
 	chWaitErr error
+	// consoleDone is closed once the console reader ended (see readConsole).
+	consoleDone chan struct{}
 
 	// Shutdown timeouts; fields so tests can shorten them.
 	guestShutdownTimeout time.Duration
@@ -262,7 +272,7 @@ func New(cl closer.Closer, spec Spec, logger *slog.Logger) (d *Daemon, err error
 			})
 		}
 
-		sockets := []string{spec.VM.APISocket, spec.VM.VsockSocket, spec.VM.PasstSocket, spec.NetfilterSocket, hostPortsSocket(spec)}
+		sockets := []string{spec.VM.APISocket, spec.VM.VsockSocket, spec.VM.ConsoleSocket, spec.VM.PasstSocket, spec.NetfilterSocket, hostPortsSocket(spec)}
 		if spec.Egress != nil {
 			sockets = append(sockets, spec.Egress.ConnectSocket, spec.Egress.DNSSocket, spec.Egress.ControlSocket, spec.Egress.StatusFile)
 		}
@@ -361,11 +371,27 @@ func New(cl closer.Closer, spec Spec, logger *slog.Logger) (d *Daemon, err error
 			d.watch(virtiofsd, fmt.Sprintf("virtiofsd for %s ended: its mount in the VM fails", share.Source))
 		}
 
+		var console *logcap.Writer
+		if spec.ConsoleLog != "" {
+			console, err = logcap.Open(spec.ConsoleLog, logcap.DefaultLimit)
+			if err != nil {
+				return fmt.Errorf("console log: %w", err)
+			}
+			h.OnClose(func() {
+				d.waitConsole(consoleDrainTimeout)
+				_ = console.Close() // Nothing buffered; the reader ended or gave up.
+			})
+		}
+
 		err = d.startCloudHypervisor()
 		if err != nil {
 			return err
 		}
 		h.OnClosingWithErr(d.shutdownVM)
+		if console != nil {
+			d.consoleDone = make(chan struct{})
+			go d.readConsole(console)
+		}
 
 		for i, fwd := range spec.Forwards {
 			ln := listeners[i]

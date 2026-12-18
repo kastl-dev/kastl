@@ -33,6 +33,9 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Minute) // SIGTERM from Stop ends the process earlier.
 		os.Exit(0)
 	}
+	if path := os.Getenv(captureEnv); path != "" {
+		os.Exit(runCaptureChild(path, os.Getenv(captureModeEnv))) // See TestCaptureOutput.
+	}
 	os.Exit(m.Run())
 }
 
@@ -246,9 +249,9 @@ func TestNewStartsAndStopsVM(t *testing.T) {
 		VM: vm.Spec{
 			Kernel: "/k", CPUs: 1, MemoryBytes: 1 << 30,
 			RootDisk: "/r", DataDisk: "/d", SeedDisk: "/s",
-			APISocket:   filepath.Join(dir, "ch.sock"),
-			VsockSocket: filepath.Join(dir, "vsock.sock"),
-			ConsoleLog:  filepath.Join(dir, "console.log"),
+			APISocket:     filepath.Join(dir, "ch.sock"),
+			VsockSocket:   filepath.Join(dir, "vsock.sock"),
+			ConsoleSocket: filepath.Join(dir, "console.sock"),
 		},
 		Forwards: []Forward{{HostPort: hostPort, GuestPort: 22}},
 		PIDFile:  filepath.Join(dir, "daemon.pid"),
@@ -307,9 +310,9 @@ func TestNewFailsOnBusyPortBeforeBoot(t *testing.T) {
 		VM: vm.Spec{
 			Kernel: "/k", CPUs: 1, MemoryBytes: 1 << 30,
 			RootDisk: "/r", DataDisk: "/d", SeedDisk: "/s",
-			APISocket:   filepath.Join(dir, "ch.sock"),
-			VsockSocket: filepath.Join(dir, "vsock.sock"),
-			ConsoleLog:  filepath.Join(dir, "console.log"),
+			APISocket:     filepath.Join(dir, "ch.sock"),
+			VsockSocket:   filepath.Join(dir, "vsock.sock"),
+			ConsoleSocket: filepath.Join(dir, "console.sock"),
 		},
 		Forwards: []Forward{{HostPort: busy.Addr().(*net.TCPAddr).Port, GuestPort: 22}},
 		PIDFile:  filepath.Join(dir, "daemon.pid"),
@@ -515,9 +518,9 @@ func TestNoVMStartedOnceClosing(t *testing.T) {
 		spec: Spec{Name: "test", VM: vm.Spec{
 			Kernel: "/k", CPUs: 1, MemoryBytes: 1 << 30,
 			RootDisk: "/r", DataDisk: "/d", SeedDisk: "/s",
-			APISocket:   filepath.Join(dir, "ch.sock"),
-			VsockSocket: filepath.Join(dir, "vsock.sock"),
-			ConsoleLog:  filepath.Join(dir, "console.log"),
+			APISocket:     filepath.Join(dir, "ch.sock"),
+			VsockSocket:   filepath.Join(dir, "vsock.sock"),
+			ConsoleSocket: filepath.Join(dir, "console.sock"),
 		}},
 		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		chExited: make(chan struct{}),
@@ -540,9 +543,9 @@ func TestVMMIsReapedWhileClosing(t *testing.T) {
 		spec: Spec{Name: "test", VM: vm.Spec{
 			Kernel: "/k", CPUs: 1, MemoryBytes: 1 << 30,
 			RootDisk: "/r", DataDisk: "/d", SeedDisk: "/s",
-			APISocket:   filepath.Join(dir, "ch.sock"),
-			VsockSocket: filepath.Join(dir, "vsock.sock"),
-			ConsoleLog:  filepath.Join(dir, "console.log"),
+			APISocket:     filepath.Join(dir, "ch.sock"),
+			VsockSocket:   filepath.Join(dir, "vsock.sock"),
+			ConsoleSocket: filepath.Join(dir, "console.sock"),
 		}},
 		logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 		chExited: make(chan struct{}),

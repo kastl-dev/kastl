@@ -201,6 +201,13 @@ reboots, and when you log out (unless `loginctl enable-linger` keeps your user m
 > Without systemd (or with `KASTL_NO_SYSTEMD=1`) the VM runs as a detached process. Run
 > `kastl stop` before shutting down the host, otherwise the guest loses its last writes.
 
+Each VM has two logs: `daemon.log` (kastl's daemon on the host and the processes it runs) and
+`console.log` (the VM's serial console: kernel and kastl's init in the VM). Each start begins
+both afresh and keeps those of the boot before as `daemon.log.prev` and `console.log.prev`, so a
+failed boot's logs survive the start after it. `kastl status` shows their paths, `l` in
+`kastl ui` cycles through them. Each log is limited to 16 MiB: beyond that it keeps its beginning
+and the newest output, with a line saying how much was dropped in between.
+
 `kastl start` on a running VM whose start was interrupted finishes the setup. `kastl list` flags
 daemons that died without cleaning up, and cloud-hypervisor processes still running without a
 daemon.

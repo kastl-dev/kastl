@@ -180,6 +180,16 @@ func (p Paths) DaemonLog() string { return filepath.Join(p.Runtime, "daemon.log"
 // ConsoleLog returns the path of the guest serial console log.
 func (p Paths) ConsoleLog() string { return filepath.Join(p.Runtime, "console.log") }
 
+// PreviousDaemonLog returns the path the daemon log of the previous boot is kept at.
+func (p Paths) PreviousDaemonLog() string { return p.DaemonLog() + ".prev" }
+
+// PreviousConsoleLog returns the path the console log of the previous boot is kept at.
+func (p Paths) PreviousConsoleLog() string { return p.ConsoleLog() + ".prev" }
+
+// ConsoleSocket returns the path of the socket cloud-hypervisor serves the serial console
+// on; the daemon reads it into ConsoleLog.
+func (p Paths) ConsoleSocket() string { return filepath.Join(p.Runtime, "console.sock") }
+
 // APISocket returns the path of the cloud-hypervisor API socket.
 func (p Paths) APISocket() string { return filepath.Join(p.Runtime, "ch.sock") }
 

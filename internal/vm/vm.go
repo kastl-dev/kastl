@@ -33,7 +33,8 @@ type Spec struct {
 	SeedDisk    string
 	APISocket   string
 	VsockSocket string
-	ConsoleLog  string
+	// ConsoleSocket is where cloud-hypervisor serves the serial console (the daemon reads it).
+	ConsoleSocket string
 	// PasstSocket enables a vhost-user network device if not empty.
 	PasstSocket string
 	// FS are virtiofs devices backed by virtiofsd.
@@ -73,14 +74,14 @@ func Cmdline(gpuBundle bool) string {
 // comma in a path would split the option and silently change its meaning.
 func (s Spec) Validate() error {
 	values := map[string]string{
-		"kernel":       s.Kernel,
-		"root disk":    s.RootDisk,
-		"data disk":    s.DataDisk,
-		"seed disk":    s.SeedDisk,
-		"api socket":   s.APISocket,
-		"vsock socket": s.VsockSocket,
-		"console log":  s.ConsoleLog,
-		"passt socket": s.PasstSocket,
+		"kernel":         s.Kernel,
+		"root disk":      s.RootDisk,
+		"data disk":      s.DataDisk,
+		"seed disk":      s.SeedDisk,
+		"api socket":     s.APISocket,
+		"vsock socket":   s.VsockSocket,
+		"console socket": s.ConsoleSocket,
+		"passt socket":   s.PasstSocket,
 	}
 	for _, fs := range s.FS {
 		values["virtiofs tag "+fs.Tag] = fs.Tag
@@ -133,7 +134,7 @@ func (s Spec) Args() []string {
 	}
 	args = append(args,
 		"--vsock", fmt.Sprintf("cid=%d,socket=%s", guestCID, s.VsockSocket),
-		"--serial", "file="+s.ConsoleLog,
+		"--serial", "socket="+s.ConsoleSocket,
 		"--console", "off",
 		// Guest power off or reboot ends the VMM, so the daemon notices and shuts down.
 		"--guest-shutdown-action", "exit-vmm",

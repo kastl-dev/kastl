@@ -767,6 +767,20 @@ func testFsckRepair(t *testing.T, p *project) {
 	assert.Contains(t, string(console), "filesystem errors corrected")
 	assert.Equal(t, "rw", p.Exec(`awk '$2 == "/" {split($4, o, ","); print o[1]}' /proc/mounts`))
 	assert.Equal(t, "persisted", p.Exec("cat uncommitted.txt"))
+
+	// The logs of the failed boot survive the start after it (read from cloud-hypervisor's
+	// console socket and the daemon's captured output).
+	previous, err := os.ReadFile(p.RuntimeDir() + "/console.log.prev")
+	require.NoError(t, err)
+	assert.Contains(t, string(previous), "kastl-root: Inode 2 ref count is 10, should be")
+	assert.NotContains(t, string(previous), "kastl-root: clean")
+	daemonLog, err := os.ReadFile(p.RuntimeDir() + "/daemon.log")
+	require.NoError(t, err)
+	assert.Contains(t, string(daemonLog), "vm started")
+	previous, err = os.ReadFile(p.RuntimeDir() + "/daemon.log.prev")
+	require.NoError(t, err)
+	assert.Contains(t, string(previous), "vm started")
+	assert.Contains(t, p.Kastl("status"), "Prev logs: "+p.RuntimeDir()+"/daemon.log.prev, "+p.RuntimeDir()+"/console.log.prev")
 }
 
 // damageFilesystem gives the root directory of the ext4 image at path a wrong link count and

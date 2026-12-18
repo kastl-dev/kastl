@@ -941,7 +941,10 @@ func usageBar(pct float64, width int) string {
 
 // viewOutput renders panel [3].
 func (o *Overview) viewOutput(r rect) string {
-	titles := map[outputMode]string{outputJob: "[3] Output", outputDaemonLog: "[3] Daemon log", outputConsoleLog: "[3] Console log"}
+	titles := map[outputMode]string{
+		outputJob: "[3] Output", outputDaemonLog: "[3] Daemon log", outputConsoleLog: "[3] Console log",
+		outputPrevDaemonLog: "[3] Daemon log (previous boot)", outputPrevConsoleLog: "[3] Console log (previous boot)",
+	}
 	title := titles[o.mode]
 	switch key := o.outputKey(); {
 	case o.mode == outputJob && key == hostKey:
@@ -1082,7 +1085,7 @@ func (o *Overview) overviewHelp() []string {
 		"          ⇡n host commits not pushed to the upstream (P) · ⇡new branch not pushed yet (P)",
 		"          ⟲n backups with VM commits on no branch (kastl backups: show, restore, prune)",
 		"          ⚙ local config override (⚙! = invalid) · ↻ changed settings, restart (R) to apply",
-		" Output   l switch: action output / daemon log / console log (of the selected VM)",
+		" Output   l switch: action output / daemon log / console log, then both of the previous boot (selected VM)",
 		"          y copy all of [3] to the clipboard (OSC 52, if the terminal supports it)",
 		" Mouse    ! release the mouse to select text without Shift · ! again takes it back",
 		" Host     x prune (preview, then confirm) · r refresh",

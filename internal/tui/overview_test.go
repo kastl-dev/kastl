@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"slices"
 	"strings"
@@ -1706,4 +1707,44 @@ func TestOverviewInitialSelection(t *testing.T) {
 			assert.Equal(t, "proj", vm.Name)
 		})
 	}
+}
+
+func TestOverviewLogCycle(t *testing.T) {
+	b := &fakeBackend{inv: newFakeInventory(t)}
+	o := newOverview(t, b)
+	selectByName(t, o, "proj")
+	vm, _ := o.selected()
+	require.NoError(t, os.MkdirAll(vm.Paths.Runtime, 0o700))
+	files := map[string]string{
+		vm.Paths.DaemonLog():          "daemon now",
+		vm.Paths.ConsoleLog():         "console now",
+		vm.Paths.PreviousDaemonLog():  "daemon before",
+		vm.Paths.PreviousConsoleLog(): "console \x1b[2Jbefore",
+	}
+	for path, content := range files {
+		require.NoError(t, os.WriteFile(path, []byte(content+"\n"), 0o600))
+	}
+
+	steps := []struct{ title, line string }{
+		{"[3] Daemon log ", "daemon now"},
+		{"[3] Console log ", "console now"},
+		{"[3] Daemon log (previous boot)", "daemon before"},
+		{"[3] Console log (previous boot)", "console ␛[2Jbefore"},
+		{"[3] Output", ""},
+	}
+	for _, step := range steps {
+		drive(t, o, o.handleKey("l"))
+		frame := ansi.Strip(o.View().Content)
+		assert.Contains(t, frame, step.title)
+		if step.line != "" {
+			assert.Equal(t, []string{step.line}, o.logLines, "guest output neutralized")
+		}
+	}
+
+	// Without a previous boot the panel says so.
+	require.NoError(t, os.Remove(vm.Paths.PreviousDaemonLog()))
+	o.mode = outputPrevDaemonLog
+	o.loadLog()
+	require.Len(t, o.logLines, 1)
+	assert.Contains(t, o.logLines[0], "(no log: ")
 }

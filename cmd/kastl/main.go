@@ -25,12 +25,7 @@ import (
 
 func main() {
 	if len(os.Args) == 3 && os.Args[1] == daemon.Arg {
-		err := runDaemon(os.Args[2])
-		if err != nil {
-			slog.Error("daemon failed", "err", err)
-			os.Exit(1)
-		}
-		return
+		os.Exit(runDaemon(os.Args[2]))
 	}
 	if len(os.Args) == 3 && os.Args[1] == vmnet.SandboxArg {
 		// Returns when passt ended, with its exit code; the output goes to the daemon log.
@@ -213,19 +208,44 @@ func newApp() *grumble.App {
 	return app
 }
 
-// runDaemon loads the daemon spec and runs the VM supervisor.
-func runDaemon(specPath string) error {
-	data, err := os.ReadFile(specPath)
+// runDaemon loads the daemon spec and runs the VM supervisor. It returns the exit code;
+// errors go to the daemon log.
+func runDaemon(specPath string) int {
+	spec, err := readDaemonSpec(specPath)
 	if err != nil {
-		return fmt.Errorf("read daemon spec: %w", err)
+		slog.Error("daemon failed", "err", err) // Before the capture: straight to the log file.
+		return 1
 	}
 
-	var spec daemon.Spec
-	err = json.Unmarshal(data, &spec)
-	if err != nil {
-		return fmt.Errorf("decode daemon spec: %w", err)
+	if spec.Log != "" {
+		stop, err := daemon.CaptureOutput(spec.Log)
+		if err != nil {
+			slog.Error("daemon failed", "err", err)
+			return 1
+		}
+		// After the last log line: stop waits until it is written.
+		defer stop()
 	}
 
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil)).With("vm", spec.Name)
-	return daemon.Run(spec, logger)
+	err = daemon.Run(spec, logger)
+	if err != nil {
+		logger.Error("daemon failed", "err", err)
+		return 1
+	}
+	return 0
+}
+
+// readDaemonSpec reads the daemon spec written by kastl start.
+func readDaemonSpec(specPath string) (daemon.Spec, error) {
+	data, err := os.ReadFile(specPath)
+	if err != nil {
+		return daemon.Spec{}, fmt.Errorf("read daemon spec: %w", err)
+	}
+	var spec daemon.Spec
+	err = json.Unmarshal(data, &spec)
+	if err != nil {
+		return daemon.Spec{}, fmt.Errorf("decode daemon spec: %w", err)
+	}
+	return spec, nil
 }

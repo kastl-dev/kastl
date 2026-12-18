@@ -551,10 +551,11 @@ func (o *Overview) reloadLog() {
 	if !ok {
 		return
 	}
-	file := vm.Paths.DaemonLog()
-	if o.mode == outputConsoleLog {
-		file = vm.Paths.ConsoleLog()
+	files := map[outputMode]string{
+		outputDaemonLog: vm.Paths.DaemonLog(), outputConsoleLog: vm.Paths.ConsoleLog(),
+		outputPrevDaemonLog: vm.Paths.PreviousDaemonLog(), outputPrevConsoleLog: vm.Paths.PreviousConsoleLog(),
 	}
+	file := files[o.mode]
 	o.logLines = tailLines(file)
 	o.logOff = max(len(o.wrapOutput(o.logLines))-o.outputHeight()-o.logBack, 0)
 }

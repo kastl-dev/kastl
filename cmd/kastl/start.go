@@ -692,18 +692,18 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egress
 		Name:      w.ID,
 		VMMBinary: vmm,
 		VM: vm.Spec{
-			Kernel:      kernel,
-			CPUs:        w.Cfg.VM.CPUs,
-			MemoryBytes: memBytes,
-			Nested:      w.Cfg.VM.Nested,
-			RootDisk:    w.Paths.RootDisk(),
-			DataDisk:    w.Paths.DataDisk(),
-			SeedDisk:    w.Paths.SeedDisk(),
-			APISocket:   w.Paths.APISocket(),
-			VsockSocket: w.Paths.VsockSocket(),
-			ConsoleLog:  w.Paths.ConsoleLog(),
-			GPUs:        gpus,
-			GPUBundle:   gpuBundle,
+			Kernel:        kernel,
+			CPUs:          w.Cfg.VM.CPUs,
+			MemoryBytes:   memBytes,
+			Nested:        w.Cfg.VM.Nested,
+			RootDisk:      w.Paths.RootDisk(),
+			DataDisk:      w.Paths.DataDisk(),
+			SeedDisk:      w.Paths.SeedDisk(),
+			APISocket:     w.Paths.APISocket(),
+			VsockSocket:   w.Paths.VsockSocket(),
+			ConsoleSocket: w.Paths.ConsoleSocket(),
+			GPUs:          gpus,
+			GPUBundle:     gpuBundle,
 		},
 		Forwards:   []daemon.Forward{{HostPort: sshPort, GuestPort: sshGuestPort}},
 		Shares:     shares,
@@ -720,6 +720,8 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egress
 		KastlDirs:         kastlDirs,
 		GuestUID:          guestID.UID,
 		GuestGID:          guestID.GID,
+		Log:               w.Paths.DaemonLog(),
+		ConsoleLog:        w.Paths.ConsoleLog(),
 	}
 	// Test timings from the host environment (end-to-end tests), never from the config.
 	spec.GuestShutdownTimeout, spec.ClockSyncInterval, err = daemon.TimingFromEnv(os.Getenv)
@@ -775,13 +777,16 @@ func (w *workspace) startDaemon(ctx context.Context, shares []vmfs.Share, egress
 		return fmt.Errorf("locate kastl executable: %w", err)
 	}
 
-	// Start with fresh logs so failures show only this boot. The record of the last finished
-	// start goes too: the new daemon may get the PID of the old one.
-	for _, path := range []string{w.Paths.DaemonLog(), w.Paths.ConsoleLog(), w.Paths.SetupDoneFile()} {
-		err = os.Remove(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove %s of the last boot: %w", path, err)
-		}
+	// Start with fresh logs so failures show only this boot; those of the last boot are kept
+	// as *.prev (a failed boot followed by a restart must not lose its logs). The record of
+	// the last finished start goes: the new daemon may get the PID of the old one.
+	err = keepPreviousLogs(w.Paths)
+	if err != nil {
+		return err
+	}
+	err = os.Remove(w.Paths.SetupDoneFile())
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("remove %s of the last boot: %w", w.Paths.SetupDoneFile(), err)
 	}
 
 	// Registered before the daemon starts, so a second Ctrl-C (SIGINT/SIGTERM) right after the first
@@ -1226,6 +1231,37 @@ func (w *workspace) recordImageHome(created bool, homeHash string) error {
 	}
 	if changed {
 		fmt.Fprintf(os.Stderr, "warning: %s\n", imageHomeWarning)
+	}
+	return nil
+}
+
+// keepPreviousLogs moves the daemon and console logs of the last boot to their *.prev
+// paths, replacing those of the boot before. An empty or missing log leaves the older
+// *.prev in place: it is the last boot that logged anything.
+func keepPreviousLogs(paths state.Paths) error {
+	logs := []struct{ current, previous string }{
+		{paths.DaemonLog(), paths.PreviousDaemonLog()},
+		{paths.ConsoleLog(), paths.PreviousConsoleLog()},
+	}
+	for _, log := range logs {
+		info, err := os.Lstat(log.current)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("check %s of the last boot: %w", log.current, err)
+		}
+		if info.Mode().IsRegular() && info.Size() > 0 {
+			err = os.Rename(log.current, log.previous)
+			if err != nil {
+				return fmt.Errorf("keep %s of the last boot: %w", log.current, err)
+			}
+			continue
+		}
+		err = os.Remove(log.current)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove %s of the last boot: %w", log.current, err)
+		}
 	}
 	return nil
 }

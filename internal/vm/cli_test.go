@@ -29,7 +29,7 @@ func TestArgsAcceptedByCloudHypervisor(t *testing.T) {
 		Kernel: filepath.Join(dir, "vmlinux"), CPUs: 2, MemoryBytes: 1 << 30,
 		RootDisk: filepath.Join(dir, "root.img"), DataDisk: filepath.Join(dir, "data.img"), SeedDisk: filepath.Join(dir, "seed.img"),
 		APISocket: filepath.Join(dir, "ch.sock"), VsockSocket: filepath.Join(dir, "vsock.sock"),
-		ConsoleLog: filepath.Join(dir, "console.log"), PasstSocket: filepath.Join(dir, "passt.sock"),
+		ConsoleSocket: filepath.Join(dir, "console.sock"), PasstSocket: filepath.Join(dir, "passt.sock"),
 		FS: []FS{{Tag: "kastl-mount0", Socket: filepath.Join(dir, "fs0.sock")}},
 	}
 

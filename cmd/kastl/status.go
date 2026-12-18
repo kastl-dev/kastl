@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"net/netip"
 	"os"
@@ -82,6 +83,7 @@ func (w *workspace) status() error {
 	if pid == 0 {
 		fmt.Println("State:     stopped")
 		fmt.Printf("Resources: %s (configured)\n", formatResources(res))
+		printLogs(os.Stdout, w.Paths)
 		return nil
 	}
 
@@ -173,7 +175,7 @@ func (w *workspace) status() error {
 	if err == nil {
 		fmt.Printf("Repo:      %s\n", termsafe.Line(info.RepoPath)) // Reported by the guest.
 	}
-	fmt.Printf("Logs:      %s, %s\n", w.Paths.DaemonLog(), w.Paths.ConsoleLog())
+	printLogs(os.Stdout, w.Paths)
 	warnings, err := daemon.ReadWarnings(w.Paths.DaemonWarnings())
 	if err != nil {
 		return err
@@ -275,4 +277,23 @@ func forwardLines(forwards []daemon.Forward) []string {
 		i = end + 1
 	}
 	return lines
+}
+
+// printLogs prints the paths of the daemon and console logs of the current or last boot
+// and of the boot before (kastl start keeps those as *.prev), the ones that exist.
+func printLogs(out io.Writer, paths state.Paths) {
+	line := func(label string, files ...string) {
+		var existing []string
+		for _, file := range files {
+			_, err := os.Stat(file)
+			if err == nil {
+				existing = append(existing, file)
+			}
+		}
+		if len(existing) > 0 {
+			_, _ = fmt.Fprintf(out, "%-10s %s\n", label, strings.Join(existing, ", ")) // Terminal output.
+		}
+	}
+	line("Logs:", paths.DaemonLog(), paths.ConsoleLog())
+	line("Prev logs:", paths.PreviousDaemonLog(), paths.PreviousConsoleLog())
 }

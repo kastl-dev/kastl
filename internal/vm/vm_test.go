@@ -12,7 +12,7 @@ func TestSpecArgs(t *testing.T) {
 	base := Spec{
 		Kernel: "/k", CPUs: 4, MemoryBytes: 8 << 30,
 		RootDisk: "/r.img", DataDisk: "/d.img", SeedDisk: "/s.img",
-		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleLog: "/c.log",
+		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleSocket: "/c.sock",
 	}
 
 	tests := []struct {
@@ -32,7 +32,7 @@ func TestSpecArgs(t *testing.T) {
 				"--guest-shutdown-action exit-vmm",
 				"--guest-reset-action exit-vmm",
 				"--vsock cid=3,socket=/v.sock",
-				"--serial file=/c.log",
+				"--serial socket=/c.sock",
 				"panic=-1 init=/usr/local/sbin/kastl-agent",
 				"--balloon size=0,free_page_reporting=on",
 				"root=/dev/vda ro rootfstype=ext4",
@@ -75,7 +75,7 @@ func TestSpecArgs(t *testing.T) {
 func TestSpecValidate(t *testing.T) {
 	base := Spec{
 		Kernel: "/k", RootDisk: "/r.img", DataDisk: "/d.img", SeedDisk: "/s.img",
-		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleLog: "/c.log",
+		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleSocket: "/c.sock",
 	}
 
 	tests := []struct {
@@ -146,7 +146,7 @@ func TestSpecArgsGPU(t *testing.T) {
 	base := Spec{
 		Kernel: "/k", CPUs: 4, MemoryBytes: 8 << 30,
 		RootDisk: "/r.img", DataDisk: "/d.img", SeedDisk: "/s.img",
-		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleLog: "/c.log",
+		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleSocket: "/c.sock",
 	}
 	const bundleDisk = "path=/gpu/kastl-gpu-620.73.04-0123456789ab.img,readonly=on,serial=kastl-gpu,image_type=raw,sparse=off"
 
@@ -200,7 +200,7 @@ func TestSpecArgsGPU(t *testing.T) {
 func TestSpecValidateGPU(t *testing.T) {
 	base := Spec{
 		Kernel: "/k", RootDisk: "/r.img", DataDisk: "/d.img", SeedDisk: "/s.img",
-		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleLog: "/c.log",
+		APISocket: "/ch.sock", VsockSocket: "/v.sock", ConsoleSocket: "/c.sock",
 	}
 
 	tests := []struct {

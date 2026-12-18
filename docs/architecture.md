@@ -51,6 +51,19 @@ kastl daemon (one per VM, closer-managed)
 - State: `$XDG_DATA_HOME/kastl/vms/<id>/` (disks, keys, known_hosts, ssh_port, workspace binding,
   image.json, guest.json); `$XDG_RUNTIME_DIR/kastl/<id>/` (sockets, PID files, daemon.log,
   console.log, daemon.json); extracted assets in `~/.cache/kastl/embedded/<sha256>/`.
+- Logs: the runtime directory is usually a tmpfs and part of each log comes from the guest, so
+  both are limited to 16 MiB (`internal/logcap`: once full, the first quarter (ending at a line
+  break), a line counting the dropped bytes and the newest half are written to `<log>.tmp` and
+  renamed over the log; writes never block or fail their source). cloud-hypervisor serves the
+  serial console on `console.sock` (`--serial socket=`); the daemon reads it into `console.log`
+  (`readConsole`, reconnecting until the VMM exits) and never writes to it (guest input).
+  cloud-hypervisor keeps up to 1 MiB while no reader is connected and drops the oldest output
+  beyond that, so the guest never stalls. The daemon points its stdout and stderr, which
+  cloud-hypervisor, passt, virtiofsd and the egress proxy inherit, at a pipe it copies into
+  `daemon.log` (`daemon.CaptureOutput`); Go's crash output goes to the file directly
+  (`debug.SetCrashOutput`, renewed after each trim). `kastl start` renames non-empty logs of the
+  last boot to `*.prev` (`keepPreviousLogs`), so a failed boot followed by a restart keeps its
+  logs; `kastl status` and `l` in `kastl ui` show them.
 - Disks: `root.img` recreated by every build (built as `root.img.tmp` and renamed once its
   metadata was read, then `image.json` is written; if that fails it is removed, so the metadata
   of the old disk never describes the new one); `data.img` created on the first start and
@@ -712,8 +725,8 @@ to request one.
   in parallel, each as its own message: a slow VM delays only its own details, which keep the
   previous scan's values until they arrive (dropped if the name now belongs to another project).
 - `kastl ui` (Bubble Tea, lazygit-like): panels [1] VMs, [2] details, [3] output/daemon log/console
-  log; single-key actions with a clickable key bar that only shows what is possible for the selected
-  VM. `!` releases the mouse to the terminal (`MouseModeNone`, select text without Shift) until
+  log, both also of the previous boot (`l` cycles); single-key actions with a clickable key bar
+  that only shows what is possible for the selected VM. `!` releases the mouse to the terminal (`MouseModeNone`, select text without Shift) until
   pressed again; `y` copies all of [3] via OSC 52 (`tea.SetClipboard`), styles stripped and
   neutralized again with `termsafe` so a paste carries no control sequences. The header shows the
   kastl version (`internal/version`: set by `task build` via `-ldflags -X`, else the Go VCS stamp;

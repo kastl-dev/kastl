@@ -160,6 +160,11 @@ guest API answers, and `.kastl/config.yaml` itself (it comes back with `kastl fe
   placeholders; blocks OSC 52, screen faking, Trojan Source). `kastl log`/`kastl diff` render git's
   plain output themselves (`review.Render*`), neutralize every line, add their own colors and
   only then page it, so neither pipes nor pager settings (`LESS=-r`) pass guest sequences through.
+- Guest output stored on the host is limited in size: the console log (read by the daemon from
+  cloud-hypervisor's console socket, never written to) and the daemon log (the output of the daemon
+  and its children, piped through the daemon) go through `internal/logcap` (16 MiB each, beginning
+  and newest output kept). Never let a guest-fed file in the runtime directory (a tmpfs) grow
+  unbounded.
 - Hooks and config of the VM repository never run on the host; the host only fetches.
 - SSH: kastl generates client and host keys itself and pins the host key (no TOFU). Generated SSH
   files start with `sshcfg.GeneratedHeader`; cleanup only touches files with that header.
@@ -231,6 +236,7 @@ internal/gpu/         GPU bundle (find, verify, download), host GPUs for VFIO (s
 internal/lfstransfer/ git-lfs pure SSH protocol server
 internal/review/      review data model: commits, files (sensitivity), diff parser, word diff
 internal/termsafe/    neutralizes control/bidi characters in untrusted terminal output
+internal/logcap/      size-limited log files (daemon and console log)
 internal/tui/         merge review and overview (Bubble Tea)
 docs/                 guide.md (user guide), architecture.md (design), logo for the README (copies)
 tests/                end-to-end tests with real VMs (build tag e2e)

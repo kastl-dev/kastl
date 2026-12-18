@@ -312,6 +312,12 @@ const (
 	outputJob outputMode = iota
 	outputDaemonLog
 	outputConsoleLog
+	// outputPrevDaemonLog and outputPrevConsoleLog show the logs of the boot before the
+	// current or last one (kastl start keeps them as *.prev).
+	outputPrevDaemonLog
+	outputPrevConsoleLog
+	// outputModes is the number of output modes.
+	outputModes
 )
 
 // Messages of the overview.
@@ -893,7 +899,7 @@ func (o *Overview) do(action string) tea.Cmd {
 	case actRefresh:
 		return o.scan()
 	case actLogs:
-		o.mode = (o.mode + 1) % 3
+		o.mode = (o.mode + 1) % outputModes
 		o.loadLog()
 	case actStartStop:
 		return o.do(o.startOrStop())

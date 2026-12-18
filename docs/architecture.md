@@ -434,7 +434,15 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
 - Git LFS: kastl ships its own `git-lfs-transfer` (`cmd/lfs-transfer`, pure SSH protocol, no
   locking; `lfs.<url>.locksverify=false` for the VM remote), installed to `/usr/local/bin` in the
   image. `kastl push` runs `git lfs push --all vm` explicitly (the pre-push hook skips objects after
-  a recreate); `fetch`/`merge` run `git lfs fetch vm`. The VM checks out real files only if the
+  a recreate); `fetch`/`merge` fetch the LFS objects of the vm/* tips and of every VM commit on
+  no host branch, tag or other remote, so a later push of the merged commits to another server
+  has the objects of intermediate commits too (`git lfs fetch <refs>` alone gets only those at
+  the tips). The candidate pointers (blobs ≤ 1024 bytes, `git rev-list --objects`) go into the
+  tree of one unreferenced commit (`lfsPointerCommit`, fixed identity, unsigned, removed by
+  `git gc`), and `git lfs fetch vm <commit>` gets the objects at it in one call. Not `--all`: it
+  walks the whole history and fails on old objects neither side has (a clone holds only those of
+  its checkout). Not one ref per commit: each call scans a whole tree, and several refs in one
+  call fail over the pure SSH protocol (git-lfs 3.7). The VM checks out real files only if the
   image has `git-lfs`.
 
 ## Copying files (`kastl cp`)

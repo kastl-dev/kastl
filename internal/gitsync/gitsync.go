@@ -166,14 +166,29 @@ func (r Repo) git(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(out), nil
 }
 
+// gitInput runs a git command like git with input as its stdin.
+func (r Repo) gitInput(ctx context.Context, input string, args ...string) (string, error) {
+	out, err := r.runGit(ctx, strings.NewReader(input), args)
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(out), nil
+}
+
 // gitRaw runs a git command in the host repository and returns its stdout unchanged
 // (for -z output, where whitespace belongs to path names). stderr is streamed to
 // r.Output and quoted in errors; it carries text from the VM ("remote:" lines of git
 // and git-lfs, ssh messages), so both are neutralized with termsafe.
 func (r Repo) gitRaw(ctx context.Context, args ...string) (string, error) {
+	return r.runGit(ctx, nil, args)
+}
+
+// runGit implements gitRaw with stdin (nil: none).
+func (r Repo) runGit(ctx context.Context, stdin io.Reader, args []string) (string, error) {
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Dir}, args...)...)
 	cmd.Env = append(os.Environ(), r.Env...)
+	cmd.Stdin = stdin
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	var output *termsafe.Writer
@@ -536,8 +551,24 @@ func (r Repo) fetch(ctx context.Context, prune bool) error {
 	return r.fetchLFS(ctx)
 }
 
+// lfsPointerMaxSize is the size limit of LFS pointer files: larger blobs are no pointers.
+const lfsPointerMaxSize = 1024
+
 // fetchLFS downloads the LFS objects of all vm/* branches (via git-lfs-transfer in the VM),
-// so that merging VM commits can check out LFS files. Skipped if git-lfs is not installed.
+// so that merging VM commits can check out LFS files and a later push of the merged commits
+// to another server finds every object it must upload (git-lfs uploads those of every pushed
+// commit). Skipped if git-lfs is not installed.
+//
+// git lfs fetch with refs only downloads the objects in the tree at each ref: an LFS file
+// changed twice between two fetches would lack its intermediate version. --all walks the
+// whole history and fails on old objects that neither the host (a clone has only those of
+// its checkout) nor the VM has. Several refs in one call fail over the pure SSH protocol once
+// a second ref needs a transfer (git-lfs 3.7: connection unavailable), and one call per
+// commit is slow (each scans a whole tree). So the candidate pointer blobs (those at the
+// branch tips and those of commits the host has on no branch, tag or other remote) are put
+// into the tree of one commit made for this purpose (lfsPointerCommit), and git-lfs fetches
+// the objects at that commit. It and its tree are unreachable objects that git gc removes.
+// Objects already present are not transferred again.
 func (r Repo) fetchLFS(ctx context.Context) error {
 	_, err := exec.LookPath("git-lfs")
 	if err != nil {
@@ -552,17 +583,86 @@ func (r Repo) fetchLFS(ctx context.Context) error {
 		return nil // No VM branches fetched yet.
 	}
 
-	branches := make([]string, 0, len(names))
+	// Full ref names and object IDs only: VM branch names never reach git as arguments.
+	refs := make([]string, 0, len(names))
 	for _, name := range names {
-		branches = append(branches, RemoteRef(name))
+		refs = append(refs, RemoteRef(name))
+	}
+	blobs, err := r.lfsPointerCandidates(ctx, refs)
+	if err != nil {
+		return fmt.Errorf("list LFS pointers of VM commits: %w", err)
+	}
+	if len(blobs) == 0 {
+		return nil // No small files: nothing can be an LFS pointer.
+	}
+	commit, err := r.lfsPointerCommit(ctx, blobs)
+	if err != nil {
+		return fmt.Errorf("collect LFS pointers of VM commits: %w", err)
 	}
 
-	args := append([]string{"lfs", "fetch", RemoteName}, branches...)
-	_, err = r.git(ctx, args...)
+	_, err = r.git(ctx, "lfs", "fetch", RemoteName, commit)
 	if err != nil {
 		return fmt.Errorf("fetch LFS objects from vm: %w", err)
 	}
 	return nil
+}
+
+// lfsPointerCandidates returns the IDs of the blobs of at most lfsPointerMaxSize bytes in
+// the trees at refs and in the commits reachable from refs that are on no local branch,
+// tag or remote-tracking branch of another remote.
+func (r Repo) lfsPointerCandidates(ctx context.Context, refs []string) ([]string, error) {
+	newObjects := append([]string{"rev-list", "--objects", "--no-object-names"}, refs...)
+	newObjects = append(newObjects, "--not", "--branches", "--tags", "--exclude="+RemoteName+"/*", "--remotes", "--")
+	out, err := r.quiet().git(ctx, newObjects...)
+	if err != nil {
+		return nil, err
+	}
+	ids := strings.Fields(out)
+	tipObjects := append([]string{"rev-list", "--objects", "--no-object-names", "--no-walk"}, refs...)
+	out, err = r.quiet().git(ctx, append(tipObjects, "--")...)
+	if err != nil {
+		return nil, err
+	}
+	ids = append(ids, strings.Fields(out)...)
+	slices.Sort(ids)
+	ids = slices.Compact(ids)
+
+	out, err = r.quiet().gitInput(ctx, strings.Join(ids, "\n"),
+		"cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize)")
+	if err != nil {
+		return nil, err
+	}
+	var blobs []string
+	for _, line := range strings.Split(out, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[0] != "blob" {
+			continue
+		}
+		size, err := strconv.ParseInt(fields[2], 10, 64)
+		if err == nil && size <= lfsPointerMaxSize {
+			blobs = append(blobs, fields[1])
+		}
+	}
+	return blobs, nil
+}
+
+// lfsPointerCommit writes a tree holding the given blobs, each named by its ID, and a
+// commit of it with a fixed identity and date (the same blobs give the same commit), and
+// returns the commit ID. Neither is referenced by any ref.
+func (r Repo) lfsPointerCommit(ctx context.Context, blobs []string) (string, error) {
+	var entries strings.Builder
+	for _, blob := range blobs {
+		fmt.Fprintf(&entries, "100644 blob %s\t%s\n", blob, blob)
+	}
+	tree, err := r.quiet().gitInput(ctx, entries.String(), "mktree")
+	if err != nil {
+		return "", err
+	}
+	fixed := r.quiet()
+	fixed.Env = append(slices.Clone(r.Env),
+		"GIT_AUTHOR_NAME=kastl", "GIT_AUTHOR_EMAIL=kastl@localhost", "GIT_AUTHOR_DATE=@0 +0000",
+		"GIT_COMMITTER_NAME=kastl", "GIT_COMMITTER_EMAIL=kastl@localhost", "GIT_COMMITTER_DATE=@0 +0000")
+	return fixed.gitInput(ctx, "", "commit-tree", "--no-gpg-sign", "-m", "kastl: LFS pointers of VM commits", strings.TrimSpace(tree))
 }
 
 // lfsLocksVerifyKey returns the git config key disabling LFS lock verification for an

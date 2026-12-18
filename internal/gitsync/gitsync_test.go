@@ -3,6 +3,9 @@ package gitsync
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -476,4 +479,118 @@ func TestCopyableBranch(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "is not in a git repository")
 	})
+}
+
+// lfsObjectPath returns where git-lfs stores content in the repository at dir.
+func lfsObjectPath(dir string, content []byte) string {
+	sum := sha256.Sum256(content)
+	oid := hex.EncodeToString(sum[:])
+	return filepath.Join(dir, ".git", "lfs", "objects", oid[0:2], oid[2:4], oid)
+}
+
+// newLFSSync returns a host repository tracking *.bin with LFS, pushed to a local guest
+// repository, and the guest repository's path. Skips the test without git-lfs.
+func newLFSSync(t *testing.T, hostFiles map[string][][]byte) (Repo, string) {
+	t.Helper()
+	_, err := exec.LookPath("git-lfs")
+	if err != nil {
+		t.Skip("git-lfs not installed")
+	}
+	ctx := context.Background()
+	hostDir := newHostRepo(t)
+	gitIn(t, hostDir, "lfs", "install", "--local")
+	gitIn(t, hostDir, "lfs", "track", "*.bin")
+	gitIn(t, hostDir, "add", ".gitattributes")
+	gitIn(t, hostDir, "commit", "-q", "-m", "track")
+	for name, versions := range hostFiles {
+		commitVersions(t, hostDir, name, versions...)
+	}
+
+	guest := localGuest{home: t.TempDir()}
+	guestRepo, err := PrepareGuestRepo(ctx, guest, RepoName(hostDir), "main")
+	require.NoError(t, err)
+	require.True(t, guestRepo.LFS)
+	repo := Repo{Dir: hostDir, RemoteURL: guestRepo.Path}
+	require.NoError(t, repo.EnsureRemote(ctx))
+	require.NoError(t, repo.Push(ctx, nil))
+	return repo, guestRepo.Path
+}
+
+// commitVersions commits each version of the file name in dir, one commit per version.
+func commitVersions(t *testing.T, dir, name string, versions ...[]byte) {
+	t.Helper()
+	for i, content := range versions {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), content, 0o644))
+		gitIn(t, dir, "add", name)
+		gitIn(t, dir, "commit", "-q", "-m", fmt.Sprintf("%s version %d", name, i+1))
+	}
+}
+
+func TestFetchDownloadsLFSOfIntermediateCommits(t *testing.T) {
+	repo, guestPath := newLFSSync(t, nil)
+	first := bytes.Repeat([]byte("first "), 100)
+	second := bytes.Repeat([]byte("second "), 100)
+	third := bytes.Repeat([]byte("third "), 100)
+	commitVersions(t, guestPath, "x.bin", first, second)
+	gitIn(t, guestPath, "checkout", "-q", "-b", "side")
+	commitVersions(t, guestPath, "y.bin", third, []byte("tip of side\n"))
+	gitIn(t, guestPath, "checkout", "-q", "main")
+
+	require.NoError(t, repo.Fetch(context.Background()))
+	for _, content := range [][]byte{first, second, third} {
+		assert.FileExists(t, lfsObjectPath(repo.Dir, content), "objects of commits below the branch tips are fetched")
+	}
+}
+
+func TestFetchSkipsLFSOfOldHistory(t *testing.T) {
+	old := bytes.Repeat([]byte("old "), 100)
+	repo, guestPath := newLFSSync(t, map[string][][]byte{"old.bin": {old, []byte("current\n")}})
+	// Like a clone: neither side has the objects of old commits.
+	require.NoError(t, os.Remove(lfsObjectPath(repo.Dir, old)))
+	require.NoError(t, os.Remove(lfsObjectPath(guestPath, old)))
+	added := bytes.Repeat([]byte("new "), 100)
+	commitVersions(t, guestPath, "x.bin", added)
+
+	require.NoError(t, repo.Fetch(context.Background()), "objects of old commits missing in the VM are not requested")
+	assert.FileExists(t, lfsObjectPath(repo.Dir, added))
+	assert.NoFileExists(t, lfsObjectPath(repo.Dir, old))
+}
+
+func TestFetchFailsOnMissingLFSObject(t *testing.T) {
+	repo, guestPath := newLFSSync(t, nil)
+	lost := bytes.Repeat([]byte("lost "), 100)
+	commitVersions(t, guestPath, "x.bin", lost, []byte("tip\n"))
+	require.NoError(t, os.Remove(lfsObjectPath(guestPath, lost)))
+
+	err := repo.Fetch(context.Background())
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "fetch LFS objects from vm")
+}
+
+func TestFetchLFSIgnoresCommitSigning(t *testing.T) {
+	repo, guestPath := newLFSSync(t, nil)
+	// The commit of the pointers must not be signed: that would run gpg (here: fail).
+	gitIn(t, repo.Dir, "config", "commit.gpgSign", "true")
+	gitIn(t, repo.Dir, "config", "gpg.program", "false")
+	content := bytes.Repeat([]byte("signed? "), 100)
+	commitVersions(t, guestPath, "x.bin", content)
+
+	require.NoError(t, repo.Fetch(context.Background()))
+	assert.FileExists(t, lfsObjectPath(repo.Dir, content))
+}
+
+func TestFetchLFSWithoutSmallFiles(t *testing.T) {
+	repo, guestPath := newLFSSync(t, nil)
+	// No branch has a file small enough to be a pointer: nothing to fetch, no error.
+	gitIn(t, guestPath, "checkout", "-q", "--orphan", "large")
+	gitIn(t, guestPath, "rm", "-q", "-r", "-f", ".")
+	require.NoError(t, os.WriteFile(filepath.Join(guestPath, "large.txt"), bytes.Repeat([]byte("x"), 2*lfsPointerMaxSize), 0o644))
+	gitIn(t, guestPath, "add", "large.txt")
+	gitIn(t, guestPath, "commit", "-q", "-m", "large")
+	gitIn(t, guestPath, "branch", "-q", "-D", "main")
+
+	require.NoError(t, repo.Fetch(context.Background()))
+	blobs, err := repo.lfsPointerCandidates(context.Background(), []string{RemoteRef("large")})
+	require.NoError(t, err)
+	assert.Empty(t, blobs)
 }

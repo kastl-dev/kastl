@@ -4,6 +4,8 @@ package tests
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -517,17 +519,25 @@ func testFetchMerge(t *testing.T, p *project) {
 	assert.Equal(t, gitUserName, p.Git("log", "-1", "--format=%an"))
 }
 
-// testLFSFetchMerge commits an LFS file in the VM and checks that merging it on the host
-// brings the LFS object along.
+// testLFSFetchMerge commits an LFS file twice in the VM and checks that merging it on the
+// host checks out the real file, and that the host has the LFS objects of both commits
+// (a later push of the merged commits to another server uploads both).
 func testLFSFetchMerge(t *testing.T, p *project) {
-	p.Exec("echo 'lfs content from the VM' > assets/vm.bin && git add assets/vm.bin && " +
-		"git commit -q -m 'Add LFS file in the VM'")
+	p.Exec("echo 'intermediate lfs content from the VM' > assets/vm.bin && git add assets/vm.bin && " +
+		"git commit -q -m 'Add LFS file in the VM' && " +
+		"echo 'lfs content from the VM' > assets/vm.bin && git commit -q -a -m 'Change LFS file in the VM'")
 	assert.Contains(t, p.Exec("git lfs ls-files"), "assets/vm.bin")
 
 	p.Kastl("fetch")
 	p.Kastl("merge", "-y")
 	assert.Equal(t, "lfs content from the VM\n", p.ReadFile("assets/vm.bin"))
 	assert.Contains(t, p.Git("lfs", "ls-files"), "assets/vm.bin")
+	for _, content := range []string{"intermediate lfs content from the VM\n", "lfs content from the VM\n"} {
+		sum := sha256.Sum256([]byte(content))
+		oid := hex.EncodeToString(sum[:])
+		assert.FileExists(t, p.Path(filepath.Join(".git", "lfs", "objects", oid[0:2], oid[2:4], oid)),
+			"LFS object of %q on the host", content)
+	}
 }
 
 // testPush commits on the host and pushes the commit, including a new LFS object, into

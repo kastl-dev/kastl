@@ -437,13 +437,18 @@ The SSH login on the desktop is the trust boundary: who may log in there reaches
   a recreate); `fetch`/`merge` fetch the LFS objects of the vm/* tips and of every VM commit on
   no host branch, tag or other remote, so a later push of the merged commits to another server
   has the objects of intermediate commits too (`git lfs fetch <refs>` alone gets only those at
-  the tips). The candidate pointers (blobs ≤ 1024 bytes, `git rev-list --objects`) go into the
-  tree of one unreferenced commit (`lfsPointerCommit`, fixed identity, unsigned, removed by
-  `git gc`), and `git lfs fetch vm <commit>` gets the objects at it in one call. Not `--all`: it
-  walks the whole history and fails on old objects neither side has (a clone holds only those of
-  its checkout). Not one ref per commit: each call scans a whole tree, and several refs in one
-  call fail over the pure SSH protocol (git-lfs 3.7). The VM checks out real files only if the
-  image has `git-lfs`.
+  the tips; `internal/gitsync/lfsfetch.go`). kastl lists the LFS pointers with their paths
+  (`git ls-tree` of the tips, `git log --raw -m` of the new commits, merges against every
+  parent; pointer content checked, object ID 64 hex digits) and keeps those whose object is not
+  in the host's LFS store. These go at their real paths, so `lfs.fetchinclude`/`fetchexclude`
+  still apply, into the trees of unreferenced commits (temporary index, fixed identity,
+  unsigned, removed by `git gc`): one per missing version of the most changed file, usually
+  one; a path that is a file in one commit and a directory in another also gets its own tree.
+  `git lfs fetch vm <commit>` runs once per tree, not at all when nothing is missing. Not
+  `--all`: it walks the whole history and fails on old objects neither side has (a clone holds
+  only those of its checkout). Not one ref per commit: each call scans a whole tree, and several
+  refs in one call fail over the pure SSH protocol (git-lfs 3.7). The VM checks out real files
+  only if the image has `git-lfs`.
 
 ## Copying files (`kastl cp`)
 

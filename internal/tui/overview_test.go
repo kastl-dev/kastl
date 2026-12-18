@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1007,14 +1008,91 @@ func TestOverviewScansDoNotOverlap(t *testing.T) {
 	assert.Nil(t, o.scanIfIdle(), "the periodic refresh skips while a scan runs")
 	assert.Nil(t, o.scan(), "an explicit scan is queued while one runs")
 
-	// The finished scan starts the queued one; nothing else runs in parallel.
-	_, next := o.Update(first())
-	require.NotNil(t, next, "queued scan starts after the first one")
+	// The inventory arrives; the scan runs on until the last VM info.
+	_, infos := o.Update(first())
+	require.NotNil(t, infos)
+	assert.Nil(t, o.scanIfIdle(), "still scanning while infos are pending")
+	next := applyInfos(t, o, infos)
+	require.NotNil(t, next, "queued scan starts after the last info of the first one")
 	assert.Nil(t, o.scanIfIdle())
-	_, after := o.Update(next())
-	assert.Nil(t, after)
+
+	_, infos = o.Update(next())
+	assert.Nil(t, applyInfos(t, o, infos), "nothing queued")
 	assert.Equal(t, 2, b.scans)
 	assert.NotNil(t, o.scanIfIdle(), "idle again")
+}
+
+// applyInfos runs the info commands of a scan one after another and returns the command
+// the last one led to (the queued scan, if any).
+func applyInfos(t *testing.T, o *Overview, cmd tea.Cmd) tea.Cmd {
+	t.Helper()
+	batch, ok := cmd().(tea.BatchMsg)
+	require.True(t, ok, "infos come as a batch")
+	var last tea.Cmd
+	for _, c := range batch {
+		_, last = o.Update(c())
+	}
+	return last
+}
+
+// blockingBackend holds the info of one VM until release is closed.
+type blockingBackend struct {
+	fakeBackend
+	slow    string
+	release chan struct{}
+}
+
+func (s *blockingBackend) Info(ctx context.Context, vm inventory.VM, selected bool) VMInfo {
+	if vm.Name == s.slow {
+		<-s.release
+	}
+	return s.fakeBackend.Info(ctx, vm, selected)
+}
+
+func TestOverviewShowsListBeforeInfos(t *testing.T) {
+	b := &blockingBackend{fakeBackend: fakeBackend{inv: newFakeInventory(t), infos: map[string]VMInfo{
+		"proj": {Branch: "main", Upstream: "origin/main", Unpushed: 2, PushRemote: "origin", Incoming: -1, Outgoing: -1, Dirty: -1, HostDirty: -1, Behind: -1},
+		"idle": {Branch: "feature", Unpushed: 3, PushRemote: "origin", Incoming: -1, Outgoing: -1, Dirty: -1, HostDirty: -1, Behind: -1},
+	}}, slow: "proj", release: make(chan struct{})}
+	o := NewOverview(b, Options{Version: "v1.2.3"})
+	o.Update(tea.WindowSizeMsg{Width: 140, Height: 32})
+
+	_, infos := o.Update(o.scan()())
+	frame := ansi.Strip(o.View().Content)
+	assert.Contains(t, frame, "● proj", "the list shows before any info")
+	assert.Contains(t, frame, "idle")
+	assert.NotContains(t, frame, "⇡", "no details yet")
+
+	// The slow VM delays only its own details.
+	batch, ok := infos().(tea.BatchMsg)
+	require.True(t, ok)
+	results := make(chan tea.Msg, len(batch))
+	for _, c := range batch {
+		go func() { results <- c() }()
+	}
+	o.Update(<-results) // idle or old: not blocked
+	o.Update(<-results)
+	frame = ansi.Strip(o.View().Content)
+	assert.Regexp(t, `idle +⇡new`, frame)
+	assert.NotContains(t, frame, "⇡2", "proj still waits")
+	assert.True(t, o.scanning, "the scan runs until the slow VM answers")
+
+	close(b.release)
+	_, cmd := o.Update(<-results)
+	assert.Nil(t, cmd)
+	assert.False(t, o.scanning)
+	assert.Regexp(t, `● proj +⇡2`, ansi.Strip(o.View().Content))
+
+	// A rescan keeps the details shown until the new ones arrive, except for a VM whose
+	// name now belongs to another project.
+	next := *b.inv
+	next.VMs = append([]inventory.VM(nil), b.inv.VMs...)
+	i := slices.IndexFunc(next.VMs, func(vm inventory.VM) bool { return vm.Name == "idle" })
+	next.VMs[i].Workspace = "/work/other"
+	o.scanning = true
+	o.Update(scanMsg{inv: &next})
+	assert.Contains(t, o.infos, "proj")
+	assert.NotContains(t, o.infos, "idle", "the name belongs to another project now")
 }
 
 func TestOverviewShowsUnpushedCommits(t *testing.T) {
@@ -1602,12 +1680,12 @@ func TestOverviewInitialSelection(t *testing.T) {
 		want      string
 		wantFresh []string
 	}{
-		{name: "none", want: "proj"},
+		{name: "none", want: "proj", wantFresh: []string{"proj"}},
 		{name: "workspace", opts: Options{SelectWorkspace: "/work/idle"}, want: "idle", wantFresh: []string{"idle"}},
 		{name: "vm flag", opts: Options{SelectVM: "old", SelectWorkspace: "/work/idle"}, want: "old", wantFresh: []string{"old"}},
 		{name: "unknown vm falls back to workspace", opts: Options{SelectVM: "nope", SelectWorkspace: "/work/idle"},
 			want: "idle", wantFresh: []string{"idle"}},
-		{name: "unknown workspace", opts: Options{SelectWorkspace: "/elsewhere"}, want: "proj"},
+		{name: "unknown workspace", opts: Options{SelectWorkspace: "/elsewhere"}, want: "proj", wantFresh: []string{"proj"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1619,7 +1697,7 @@ func TestOverviewInitialSelection(t *testing.T) {
 			vm, ok := o.selected()
 			require.True(t, ok)
 			assert.Equal(t, tt.want, vm.Name)
-			assert.Equal(t, tt.wantFresh, b.infoSelected, "the first scan fetches the preselected VM's details fresh")
+			assert.Equal(t, tt.wantFresh, b.infoSelected, "the first scan fetches the selected VM's details fresh")
 
 			// Only once: later scans keep the user's choice.
 			selectByName(t, o, "proj")

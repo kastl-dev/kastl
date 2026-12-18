@@ -708,6 +708,9 @@ to request one.
   `kastl ui` passes `--vm` explicitly to every action it runs. It starts with the VM of `--vm`,
   else the first VM bound to the (canonical) project folder of the current directory, selected
   (`tui.Options.SelectVM`/`SelectWorkspace`, applied once, after the first scan that finds VMs).
+  A scan shows the inventory at once and collects the VM details (`Backend.Info`, ≤ 2 s each)
+  in parallel, each as its own message: a slow VM delays only its own details, which keep the
+  previous scan's values until they arrive (dropped if the name now belongs to another project).
 - `kastl ui` (Bubble Tea, lazygit-like): panels [1] VMs, [2] details, [3] output/daemon log/console
   log; single-key actions with a clickable key bar that only shows what is possible for the selected
   VM. `!` releases the mouse to the terminal (`MouseModeNone`, select text without Shift) until

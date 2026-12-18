@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -21,7 +20,7 @@ import (
 const (
 	// refreshInterval is the automatic rescan interval of the overview.
 	refreshInterval = 3 * time.Second
-	// scanTimeout bounds a single inventory scan including the VM infos.
+	// scanTimeout bounds the inventory part of a scan (the VM infos have infoTimeout each).
 	scanTimeout = 20 * time.Second
 	// infoTimeout bounds collecting the infos of one VM during a scan.
 	infoTimeout = 2 * time.Second
@@ -317,10 +316,15 @@ const (
 
 // Messages of the overview.
 type (
+	// scanMsg carries the inventory of a scan; the infos of its VMs follow as infoMsg.
 	scanMsg struct {
-		inv   *inventory.Inventory
-		infos map[string]VMInfo
-		err   error
+		inv *inventory.Inventory
+		err error
+	}
+	// infoMsg carries the info of one VM of the running scan.
+	infoMsg struct {
+		name string
+		info VMInfo
 	}
 	tickMsg    struct{}
 	jobLineMsg struct {
@@ -456,10 +460,13 @@ type Overview struct {
 	inv     *inventory.Inventory
 	infos   map[string]VMInfo
 	scanErr error
-	// scanning is true while a scan runs; at most one scan runs at a time, so results
-	// cannot arrive out of order. rescan requests another scan after the current one.
-	scanning bool
-	rescan   bool
+	// scanning is true while a scan runs, from the inventory until the last VM info;
+	// at most one scan runs at a time, so results cannot arrive out of order. rescan
+	// requests another scan after the current one. pendingInfos counts the VM infos the
+	// running scan still waits for.
+	scanning     bool
+	rescan       bool
+	pendingInfos int
 	// cpu is the CPU usage per VM name between the last two scans (-1 unknown).
 	cpu     map[string]float64
 	prevRes map[string]inventory.Resources
@@ -588,44 +595,44 @@ func (o *Overview) scan() tea.Cmd {
 	o.scanning = true
 
 	backend := o.backend
-	var selected string
-	if vm, ok := o.selected(); ok {
-		selected = vm.Name
-	}
-	initial := !o.initialSelected
-	initialName, initialWorkspace := o.initialName, o.initialWorkspace
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), scanTimeout)
 		defer cancel()
 		inv, err := backend.Scan(ctx)
-		if err != nil || inv == nil {
-			return scanMsg{inv: inv, err: err}
-		}
-		if initial {
-			// The VM selected once this scan is applied gets the fresh details.
-			i := initialVM(inv.VMs, initialName, initialWorkspace)
-			if i >= 0 {
-				selected = inv.VMs[i].Name
-			}
-		}
-		// In parallel: one after another, a few slow VMs (e.g. a guest that does not
-		// answer) used up the scan timeout and the later ones came back unknown.
-		results := make([]VMInfo, len(inv.VMs))
-		var wg sync.WaitGroup
-		for i, vm := range inv.VMs {
-			wg.Go(func() {
-				infoCtx, infoCancel := context.WithTimeout(ctx, infoTimeout)
-				defer infoCancel()
-				results[i] = backend.Info(infoCtx, vm, vm.Name == selected)
-			})
-		}
-		wg.Wait()
-		infos := make(map[string]VMInfo, len(inv.VMs))
-		for i, vm := range inv.VMs {
-			infos[vm.Name] = results[i]
-		}
-		return scanMsg{inv: inv, infos: infos}
+		return scanMsg{inv: inv, err: err}
 	}
+}
+
+// scanInfos collects the infos of all VMs of the inventory just applied, in parallel and
+// each as its own message: the list shows at once, and a slow VM (e.g. a guest that does
+// not answer) delays only its own details. Until its info arrives, a VM keeps the one of
+// the last scan.
+func (o *Overview) scanInfos() tea.Cmd {
+	var selected string
+	if vm, ok := o.selected(); ok {
+		selected = vm.Name
+	}
+	backend := o.backend
+	cmds := make([]tea.Cmd, 0, len(o.inv.VMs))
+	for _, vm := range o.inv.VMs {
+		cmds = append(cmds, func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), infoTimeout)
+			defer cancel()
+			return infoMsg{name: vm.Name, info: backend.Info(ctx, vm, vm.Name == selected)}
+		})
+	}
+	o.pendingInfos = len(cmds)
+	return tea.Batch(cmds...)
+}
+
+// scanDone ends the running scan and starts the queued one, if any.
+func (o *Overview) scanDone() tea.Cmd {
+	o.scanning = false
+	if o.rescan {
+		o.rescan = false
+		return o.scan()
+	}
+	return nil
 }
 
 // scanIfIdle starts a scan unless one is running (used by the periodic refresh).
@@ -674,14 +681,14 @@ func (o *Overview) update(msg tea.Msg) tea.Cmd {
 		}
 		return tea.Batch(o.scanIfIdle(), tick())
 	case scanMsg:
-		o.scanning = false
 		o.scanErr = msg.err
+		var infos tea.Cmd
 		if msg.inv != nil {
 			// The selection follows the VM, not its row: VMs added or removed above it
 			// (sorted by name) would otherwise make the next key act on another VM.
 			prev, hadPrev := o.selected()
+			o.keepInfos(msg.inv)
 			o.inv = msg.inv
-			o.infos = msg.infos
 			o.vm = min(o.vm, max(len(o.inv.VMs)-1, 0))
 			if hadPrev {
 				i := slices.IndexFunc(o.inv.VMs, func(vm inventory.VM) bool { return vm.Name == prev.Name })
@@ -703,13 +710,26 @@ func (o *Overview) update(msg tea.Msg) tea.Cmd {
 					o.pendingReview = nil // Destroyed, or the name now belongs to another project.
 				}
 			}
+			// After the selection: the selected VM's details are read fresher.
+			infos = o.scanInfos()
 		}
 		if o.mode != outputJob {
 			o.reloadLog()
 		}
-		if o.rescan {
-			o.rescan = false
-			return o.scan()
+		if o.pendingInfos == 0 {
+			return o.scanDone() // Failed scan or no VMs.
+		}
+		return infos
+	case infoMsg:
+		if !o.scanning || o.pendingInfos == 0 {
+			return nil // Not of a running scan (cannot happen: one scan at a time).
+		}
+		if _, ok := o.vmByName(msg.name); ok {
+			o.infos[msg.name] = msg.info
+		}
+		o.pendingInfos--
+		if o.pendingInfos == 0 {
+			return o.scanDone()
 		}
 	case jobLineMsg:
 		o.appendOutput(msg.key, termsafe.Line(msg.line))
@@ -1125,6 +1145,23 @@ func (o *Overview) startOrStop() string {
 		return ActionStop
 	}
 	return ActionStart
+}
+
+// keepInfos drops the infos of VMs that are gone in inv or whose name now belongs to
+// another project; the others stay shown until the new scan's info arrives.
+func (o *Overview) keepInfos(inv *inventory.Inventory) {
+	kept := make(map[string]VMInfo, len(inv.VMs))
+	for _, vm := range inv.VMs {
+		info, ok := o.infos[vm.Name]
+		if !ok {
+			continue
+		}
+		old, found := o.vmByName(vm.Name)
+		if found && old.Workspace == vm.Workspace {
+			kept[vm.Name] = info
+		}
+	}
+	o.infos = kept
 }
 
 // initialVM returns the index of the VM named name, else of the first VM of the project

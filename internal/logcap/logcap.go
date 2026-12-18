@@ -110,6 +110,20 @@ func (w *Writer) trim(p []byte) {
 		w.dropped += int64(len(p))
 		return
 	}
+	if int64(len(content)) != w.size {
+		// Changed by someone else (e.g. emptied by the user): the head and marker found
+		// before may be gone, so start over from what is there.
+		w.size = int64(len(content))
+		w.headEnd, w.tailStart = -1, -1
+		if w.size+int64(len(p)) <= w.limit {
+			n, err := w.file.Write(p)
+			w.size += int64(n)
+			if err != nil {
+				w.dropped += int64(len(p) - n)
+			}
+			return
+		}
+	}
 	headEnd, tailStart := w.headEnd, w.tailStart
 	if headEnd < 0 {
 		headEnd = headLength(content, w.limit/4)
@@ -133,29 +147,61 @@ func (w *Writer) trim(p []byte) {
 	next = append(next, marker...)
 	next = append(next, keep...)
 	file, err := w.replace(next)
-	if err != nil {
-		w.dropped += int64(len(p))
-		return
+	switch {
+	case err == nil:
+		_ = w.file.Close() // Replaced; nothing buffered.
+		w.file = file
+		if w.onReopen != nil {
+			w.onReopen(file)
+		}
+	default:
+		// No room for a second copy (a full tmpfs): rewrite the file itself, which needs
+		// none; a reader may see it half-written meanwhile.
+		err = w.rewriteInPlace(next)
+		if err != nil {
+			w.dropped += int64(len(p))
+			return
+		}
 	}
-
-	_ = w.file.Close() // Replaced; nothing buffered.
-	w.file = file
 	w.size = int64(len(next))
 	w.headEnd, w.tailStart = headEnd, headEnd+int64(len(marker))
 	w.dropped = dropped
-	if w.onReopen != nil {
-		w.onReopen(file)
-	}
 }
 
-// read returns the content of the log file, at most its known size.
+// read returns the current content of the log file.
 func (w *Writer) read() ([]byte, error) {
-	content := make([]byte, w.size)
+	info, err := w.file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("stat log %s: %w", w.path, err)
+	}
+	content := make([]byte, info.Size())
 	n, err := w.file.ReadAt(content, 0)
 	if err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("read log %s: %w", w.path, err)
 	}
 	return content[:n], nil
+}
+
+// rewriteInPlace replaces the content of the open log file with content, which must not
+// be longer than the file. It writes through a descriptor of its own: the writer's
+// appends, and Go refuses WriteAt on a file opened with O_APPEND.
+func (w *Writer) rewriteInPlace(content []byte) error {
+	file, err := os.OpenFile(fmt.Sprintf("/proc/self/fd/%d", w.file.Fd()), os.O_WRONLY, 0)
+	if err != nil {
+		return fmt.Errorf("reopen log %s: %w", w.path, err)
+	}
+	_, err = file.WriteAt(content, 0)
+	if err == nil {
+		err = file.Truncate(int64(len(content)))
+	}
+	closeErr := file.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return fmt.Errorf("rewrite log %s: %w", w.path, err)
+	}
+	return nil
 }
 
 // replace writes content to a new file and renames it over the log. The returned file is

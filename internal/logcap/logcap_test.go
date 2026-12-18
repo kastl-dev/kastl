@@ -160,25 +160,6 @@ func TestOpenErrors(t *testing.T) {
 	assert.Error(t, err, "does not follow a symlink")
 }
 
-func TestWriterTrimFailureDrops(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "log")
-	w, err := Open(path, testLimit)
-	require.NoError(t, err)
-	_, err = w.Write([]byte(strings.Repeat("a\n", testLimit/2)))
-	require.NoError(t, err)
-
-	// The temporary file cannot be created: a directory is in the way.
-	require.NoError(t, os.Mkdir(path+".tmp", 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(path+".tmp", "x"), nil, 0o600))
-	n, err := w.Write([]byte("b\n"))
-	require.NoError(t, err, "a log never fails its source")
-	assert.Equal(t, 2, n)
-	assert.Equal(t, int64(2), w.Dropped())
-	assert.Len(t, readLog(t, path), testLimit, "unchanged")
-	require.NoError(t, w.Close())
-}
-
 func TestWriterHeadWithoutLineBreak(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "log")
 	w, err := Open(path, testLimit)
@@ -192,4 +173,80 @@ func TestWriterHeadWithoutLineBreak(t *testing.T) {
 	content := readLog(t, path)
 	assert.True(t, strings.HasPrefix(content, strings.Repeat("h", testLimit/4)+"\n… "), "the marker starts a line")
 	assert.True(t, strings.HasSuffix(content, "next\n"))
+}
+
+// blockTemporaryFile puts a non-empty directory where trim writes its temporary file.
+func blockTemporaryFile(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.Mkdir(path+".tmp", 0o700))
+	require.NoError(t, os.WriteFile(filepath.Join(path+".tmp", "x"), nil, 0o600))
+}
+
+func TestWriterTrimInPlace(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	w, err := Open(path, testLimit)
+	require.NoError(t, err)
+	var reopened int
+	w.OnReopen(func(*os.File) { reopened++ })
+	_, err = w.Write([]byte(strings.Repeat("a\n", testLimit/2)))
+	require.NoError(t, err)
+
+	// No second copy possible (like a full tmpfs): the file is trimmed in place.
+	blockTemporaryFile(t, path)
+	for range 3 {
+		_, err = w.Write([]byte(strings.Repeat("b\n", testLimit/8)))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+
+	content := readLog(t, path)
+	assert.LessOrEqual(t, len(content), testLimit)
+	assert.True(t, strings.HasPrefix(content, "a\na\n"))
+	assert.True(t, strings.HasSuffix(content, "b\nb\n"))
+	assert.Equal(t, 1, strings.Count(content, "bytes dropped"))
+	assert.Equal(t, 1, reopened, "same file: only the first call")
+}
+
+func TestWriterTrimFailureDrops(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	w, err := Open(path, testLimit)
+	require.NoError(t, err)
+	_, err = w.Write([]byte(strings.Repeat("a\n", testLimit/2)))
+	require.NoError(t, err)
+
+	// Neither a temporary file nor writing the log itself (read-only) works.
+	blockTemporaryFile(t, path)
+	require.NoError(t, os.Chmod(path, 0o400))
+	n, err := w.Write([]byte("b\n"))
+	require.NoError(t, err, "a log never fails its source")
+	assert.Equal(t, 2, n)
+	assert.Equal(t, int64(2), w.Dropped())
+	assert.Len(t, readLog(t, path), testLimit, "unchanged")
+	require.NoError(t, w.Close())
+}
+
+func TestWriterLogChangedOutside(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	w, err := Open(path, testLimit)
+	require.NoError(t, err)
+	_, err = w.Write([]byte(strings.Repeat("a\n", testLimit))) // Trimmed once.
+	require.NoError(t, err)
+
+	// The user empties the log while it is written.
+	require.NoError(t, os.Truncate(path, 0))
+	_, err = w.Write([]byte(strings.Repeat("b\n", testLimit/4)))
+	require.NoError(t, err)
+	assert.Equal(t, strings.Repeat("b\n", testLimit/4), readLog(t, path), "appended to what is there")
+
+	// And it fills up again: trimmed with a head of its new content.
+	for range 4 {
+		_, err = w.Write([]byte(strings.Repeat("c\n", testLimit/4)))
+		require.NoError(t, err)
+	}
+	require.NoError(t, w.Close())
+	content := readLog(t, path)
+	assert.LessOrEqual(t, len(content), testLimit)
+	assert.True(t, strings.HasPrefix(content, "b\nb\n"))
+	assert.True(t, strings.HasSuffix(content, "c\nc\n"))
+	assert.NotContains(t, content, "a\n")
 }

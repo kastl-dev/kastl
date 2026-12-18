@@ -54,16 +54,20 @@ kastl daemon (one per VM, closer-managed)
 - Logs: the runtime directory is usually a tmpfs and part of each log comes from the guest, so
   both are limited to 16 MiB (`internal/logcap`: once full, the first quarter (ending at a line
   break), a line counting the dropped bytes and the newest half are written to `<log>.tmp` and
-  renamed over the log; writes never block or fail their source). cloud-hypervisor serves the
-  serial console on `console.sock` (`--serial socket=`); the daemon reads it into `console.log`
-  (`readConsole`, reconnecting until the VMM exits) and never writes to it (guest input).
-  cloud-hypervisor keeps up to 1 MiB while no reader is connected and drops the oldest output
-  beyond that, so the guest never stalls. The daemon points its stdout and stderr, which
-  cloud-hypervisor, passt, virtiofsd and the egress proxy inherit, at a pipe it copies into
-  `daemon.log` (`daemon.CaptureOutput`); Go's crash output goes to the file directly
-  (`debug.SetCrashOutput`, renewed after each trim). `kastl start` renames non-empty logs of the
-  last boot to `*.prev` (`keepPreviousLogs`), so a failed boot followed by a restart keeps its
-  logs; `kastl status` and `l` in `kastl ui` show them.
+  renamed over the log, or, without room for that copy (a full tmpfs), written over the file
+  itself; a log changed by someone else (emptied) starts over from its content; writes never
+  block or fail their source). cloud-hypervisor serves the serial console on `console.sock`
+  (`--serial socket=`); the daemon reads it into `console.log` (`readConsole`, reconnecting
+  until the VMM exits) and never writes to it (guest input). cloud-hypervisor keeps up to 1 MiB
+  while no reader is connected and drops the oldest output beyond that, so the guest never
+  stalls. The daemon makes a pipe its `os.Stdout`/`os.Stderr`, which its logger writes to and
+  cloud-hypervisor, passt, virtiofsd and the egress proxy get, and copies it into `daemon.log`
+  (`daemon.CaptureOutput`). Its descriptors 1 and 2 go to `/dev/null`: the Go runtime writes a
+  fatal error there with the world frozen, so a full pipe would hang the daemon; the error goes
+  to the log file directly (`debug.SetCrashOutput`, renewed after each trim). If the daemon is
+  killed, its children (stopped with it, `Pdeathsig`) lose their last output. `kastl start`
+  renames non-empty logs of the last boot to `*.prev` (`keepPreviousLogs`), so a failed boot
+  followed by a restart keeps its logs; `kastl status` and `l` in `kastl ui` show them.
 - Disks: `root.img` recreated by every build (built as `root.img.tmp` and renamed once its
   metadata was read, then `image.json` is written; if that fails it is removed, so the metadata
   of the old disk never describes the new one); `data.img` created on the first start and

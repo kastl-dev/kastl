@@ -118,6 +118,8 @@ func runCaptureChild(path, mode string) int {
 	}
 	_, _ = os.Stdout.WriteString("daemon stdout\n")
 	_, _ = os.Stderr.WriteString("daemon stderr\n")
+	fd2, _ := os.Readlink("/proc/self/fd/2")
+	_, _ = os.Stderr.WriteString("descriptor 2: " + fd2 + "\n")
 	child := exec.Command("sh", "-c", "echo child stdout; echo child stderr >&2")
 	child.Stdout, child.Stderr = os.Stderr, os.Stderr
 	_ = child.Run()
@@ -145,7 +147,8 @@ func runCapture(t *testing.T, mode string) (string, error) {
 func TestCaptureOutput(t *testing.T) {
 	content, err := runCapture(t, "exit")
 	require.NoError(t, err)
-	for _, line := range []string{"daemon stdout", "daemon stderr", "child stdout", "child stderr", "last line"} {
+	for _, line := range []string{"daemon stdout", "daemon stderr", "child stdout", "child stderr", "last line",
+		"descriptor 2: /dev/null"} { // A fatal error never blocks on the pipe.
 		assert.Contains(t, content, line+"\n")
 	}
 	assert.NotContains(t, content, "after stop")

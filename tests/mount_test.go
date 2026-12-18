@@ -84,7 +84,10 @@ func testRuntimeMount(t *testing.T, p *project) {
 	assert.Eventually(t, func() bool {
 		return !strings.Contains(p.Kastl("mount"), "/mnt/host/ref-docs")
 	}, 20*time.Second, 200*time.Millisecond, "the daemon drops the ended share")
-	assert.Contains(t, p.Kastl("status"), "ended while the VM ran")
+	// The warning follows the mount list (warnings.json is written at most once a second).
+	assert.Eventually(t, func() bool {
+		return strings.Contains(p.Kastl("status"), "ended while the VM ran")
+	}, 5*time.Second, 200*time.Millisecond, "the daemon warns about the ended share")
 	out = p.Kastl("mount", refs)
 	assert.Contains(t, out, "Mounted")
 	assert.Equal(t, "two", p.Exec("cat /mnt/host/ref-docs/a.txt"))

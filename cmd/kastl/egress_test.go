@@ -218,13 +218,46 @@ func TestNeededAgentLevel(t *testing.T) {
 	}
 }
 
-func TestClaudePlanWarning(t *testing.T) {
-	const claude = "credentials:\n  claude:\n    service: claude\n"
-	older := state.ImageInfo{AgentLevel: seed.ClaudePlanAgentLevel - 1}
-	assert.Contains(t, claudePlanWarning(older, egressConfig(t, "", claude)), "kastl restart --rebuild")
-	assert.Empty(t, claudePlanWarning(state.ImageInfo{AgentLevel: seed.AgentLevel}, egressConfig(t, "", claude)))
-	assert.Empty(t, claudePlanWarning(older, egressConfig(t, "", "credentials:\n  gh:\n    service: github\n    file: /dev/null\n")))
-	assert.Empty(t, claudePlanWarning(older, egressConfig(t, "", "network:\n  internet: false\n"+claude)), "not used")
+func TestOldAgentLoginWarnings(t *testing.T) {
+	const logins = "credentials:\n  claude:\n    service: claude\n  codex:\n    service: codex\n"
+	level := func(level int) state.ImageInfo { return state.ImageInfo{AgentLevel: level} }
+
+	both := oldAgentLoginWarnings(level(seed.ClaudePlanAgentLevel-1), egressConfig(t, "", logins))
+	require.Len(t, both, 2)
+	assert.Contains(t, both[0], "Claude login")
+	assert.Contains(t, both[0], "kastl restart --rebuild")
+	assert.Contains(t, both[1], "Codex login")
+	codex := oldAgentLoginWarnings(level(seed.CodexAgentLevel-1), egressConfig(t, "", logins))
+	require.Len(t, codex, 1)
+	assert.Contains(t, codex[0], "Codex login")
+
+	assert.Empty(t, oldAgentLoginWarnings(level(seed.AgentLevel), egressConfig(t, "", logins)))
+	assert.Empty(t, oldAgentLoginWarnings(level(0), egressConfig(t, "", "credentials:\n  gh:\n    service: github\n    file: /dev/null\n")))
+	assert.Empty(t, oldAgentLoginWarnings(level(0), egressConfig(t, "", "network:\n  internet: false\n"+logins)), "not used")
+}
+
+func TestEgressWarningsCodexAPIKey(t *testing.T) {
+	cfg := egressConfig(t, "", "env:\n  CODEX_API_KEY: x\n  OPENAI_API_KEY: x\ncredentials:\n  codex:\n    service: codex\n")
+	assert.Equal(t, []string{"env CODEX_API_KEY: Codex prefers it over the login of credential codex"}, egressWarnings(cfg))
+}
+
+func TestPrepareEgressCodexLogin(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	w := egressWorkspace(t, egressConfig(t, "", "credentials:\n  claude:\n    service: claude\n  codex:\n    service: codex\n"))
+	require.NoError(t, w.Paths.Ensure())
+	setup, err := w.prepareEgress(t.Context(), false, io.Discard)
+	require.NoError(t, err)
+	assert.Nil(t, setup.Codex, "not logged in yet")
+
+	require.NoError(t, egress.TokenStore{Dir: w.Roots.CredentialsDir()}.Save("codex", egress.LoginTokens{
+		AccessToken: "REAL", RefreshToken: "REAL", IDToken: "REAL",
+	}))
+	setup, err = w.prepareEgress(t.Context(), false, io.Discard)
+	require.NoError(t, err)
+	assert.Nil(t, setup.Claude)
+	require.NotNil(t, setup.Codex)
+	assert.Equal(t, egress.CodexAccessPlaceholder, setup.Codex.AccessToken)
+	assert.NotContains(t, setup.Codex.IDToken, "REAL")
 }
 
 func TestRequireHostPortsOutside(t *testing.T) {

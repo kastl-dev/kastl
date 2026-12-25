@@ -406,7 +406,7 @@ func ParseOverride(data []byte) (*Override, error) {
 		return nil, fmt.Errorf("credentials: more than %d", MaxCredentials)
 	}
 	envOwner := map[string]string{}
-	login := "" // the credential with the subscription login, if any
+	logins := map[string]string{} // the credentials with a subscription login by service
 	for _, name := range slices.Sorted(maps.Keys(o.Credentials)) {
 		credential := o.Credentials[name]
 		credential.Name = name
@@ -420,13 +420,14 @@ func ParseOverride(data []byte) (*Override, error) {
 			return nil, err
 		}
 		if resolved.Login() {
-			// One subscription login per VM: logins share the placeholders and the guest
-			// holds one ~/.claude/.credentials.json.
-			if login != "" {
+			// One login per service and VM: its logins share the placeholders and the guest
+			// holds one credentials file (~/.claude/.credentials.json, ~/.codex/auth.json).
+			other, taken := logins[resolved.Service]
+			if taken {
 				return nil, fmt.Errorf("credentials.%s: only one credential may use service %s (credentials.%s does)",
-					name, ServiceClaude, login)
+					name, resolved.Service, other)
 			}
-			login = name
+			logins[resolved.Service] = name
 		}
 		for _, env := range resolved.Env {
 			other, taken := envOwner[env]
@@ -655,6 +656,8 @@ const OverrideTemplate = `# Local settings of this VM. They take precedence over
 #                         # kastl puts the secret into requests to the hosts on the way out
 #  claude:
 #    service: claude      # your Claude subscription: log in once with /login in claude
+#  codex:
+#    service: codex       # your ChatGPT plan for Codex: log in once with codex login
 #  github:
 #    service: github      # GH_TOKEN/GITHUB_TOKEN for gh, git and the API; default: gh auth token
 #  openai:

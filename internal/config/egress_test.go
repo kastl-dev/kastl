@@ -179,6 +179,8 @@ func TestOverrideCredentialErrors(t *testing.T) {
 		{"bad refresh", "credentials:\n  x:\n    service: github\n    refresh: soon\n", "refresh"},
 		{"env twice", "credentials:\n  a:\n    service: github\n  b:\n    service: github\n", "is set by credentials.a too"},
 		{"two claude logins", "credentials:\n  claude:\n    service: claude\n  work:\n    service: claude\n", "only one credential may use service claude (credentials.claude does)"},
+		{"two codex logins", "credentials:\n  claude:\n    service: claude\n  codex:\n    service: codex\n  work:\n    service: codex\n", "only one credential may use service codex (credentials.codex does)"},
+		{"codex with file", "credentials:\n  c:\n    service: codex\n    file: /s\n", "takes no file or command"},
 		{"unknown key", "credentials:\n  x:\n    service: github\n    token: abc\n", "field token not found"},
 	}
 	for _, tt := range tests {
@@ -223,7 +225,7 @@ func TestOverrideTemplateUncommented(t *testing.T) {
 	}
 	override, err := ParseOverride([]byte(strings.Join(lines, "\n")))
 	require.NoError(t, err)
-	assert.Len(t, override.Credentials, 5)
+	assert.Len(t, override.Credentials, 6)
 	assert.Equal(t, []string{"github.com", "*.githubusercontent.com"}, override.Network.Internet.Hosts)
 }
 
@@ -314,7 +316,7 @@ func TestSampleOverride(t *testing.T) {
 	require.NoError(t, err)
 	override, err := ParseOverride(data)
 	require.NoError(t, err)
-	assert.Len(t, override.Credentials, 5)
+	assert.Len(t, override.Credentials, 6, "also one login per service: claude and codex")
 	assert.True(t, override.Credentials["gitea"].RegistryLogin())
 
 	// The sample and the template of 'kastl config edit' (also the c key of 'kastl ui') show

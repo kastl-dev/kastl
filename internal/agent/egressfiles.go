@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -25,10 +26,12 @@ const (
 	caEndMarker   = "# END kastl egress proxy CA"
 	// claudeCredentialsFile is Claude Code's login, relative to the user's home.
 	claudeCredentialsFile = ".claude/.credentials.json"
-	// claudePlaceholderMarker identifies a credentials file kastl wrote.
-	claudePlaceholderMarker = "kastl-placeholder"
+	// placeholderMarker identifies a credentials file kastl wrote (of Claude Code or Codex).
+	placeholderMarker = "kastl-placeholder"
 	// claudeLoginKey is the entry of the login in the credentials file.
 	claudeLoginKey = "claudeAiOauth"
+	// codexCredentialsFile is the credentials file of Codex in the user's home.
+	codexCredentialsFile = ".codex/auth.json"
 )
 
 // caBundles returns the system CA bundles of common distributions, the first existing one is
@@ -200,45 +203,91 @@ func setupClaudeLogin(user *guestUser, login *seed.ClaudeLogin) []string {
 	if login == nil {
 		return nil
 	}
-	dir, err := openUserDir(user, filepath.Dir(claudeCredentialsFile))
+	return writeLogin(user, "Claude", claudeCredentialsFile, func(existing []byte) ([]byte, error) {
+		entries, plan := parseClaudeCredentials(existing)
+		if login.PlanKnown {
+			plan = login.SubscriptionType
+		}
+		var err error
+		entries[claudeLoginKey], err = json.Marshal(claudeOAuth{
+			AccessToken:      login.AccessToken,
+			RefreshToken:     login.RefreshToken,
+			ExpiresAt:        login.ExpiresAt,
+			Scopes:           login.Scopes,
+			SubscriptionType: plan,
+		})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(entries)
+	})
+}
+
+// writeLogin writes the credentials file path (relative to the home) of tool with the result
+// of content, which gets the file's old content (nil without one). A file without
+// placeholders is a login of the VM's own and stays, with a warning.
+func writeLogin(user *guestUser, tool, path string, content func(existing []byte) ([]byte, error)) []string {
+	dir, err := openUserDir(user, filepath.Dir(path))
 	if err != nil {
-		return []string{fmt.Sprintf("Claude login: %v", err)}
+		return []string{fmt.Sprintf("%s login: %v", tool, err)}
 	}
 	defer func() {
 		_ = dir.Close() // Read-only directory descriptor.
 	}()
-	name := filepath.Base(claudeCredentialsFile)
+	name := filepath.Base(path)
 	existing, err := readAt(dir, name)
-	if err == nil && !bytes.Contains(existing, []byte(claudePlaceholderMarker)) && len(bytes.TrimSpace(existing)) > 0 {
-		return []string{fmt.Sprintf("~/%s holds a Claude login of the VM itself: remove it to use the login "+
-			"kept on the host (the token then never enters the VM)", claudeCredentialsFile)}
+	if err == nil && !bytes.Contains(existing, []byte(placeholderMarker)) && len(bytes.TrimSpace(existing)) > 0 {
+		return []string{fmt.Sprintf("~/%s holds a %s login of the VM itself: remove it to use the login "+
+			"kept on the host (the token then never enters the VM)", path, tool)}
 	}
 	if err != nil {
 		existing = nil // Missing, or not a file to keep anything of (a symlink).
 	}
-	entries, plan := parseClaudeCredentials(existing)
-	if login.PlanKnown {
-		plan = login.SubscriptionType
-	}
-	entries[claudeLoginKey], err = json.Marshal(claudeOAuth{
-		AccessToken:      login.AccessToken,
-		RefreshToken:     login.RefreshToken,
-		ExpiresAt:        login.ExpiresAt,
-		Scopes:           login.Scopes,
-		SubscriptionType: plan,
-	})
+	data, err := content(existing)
 	if err != nil {
-		return []string{fmt.Sprintf("Claude login: %v", err)}
-	}
-	data, err := json.Marshal(entries)
-	if err != nil {
-		return []string{fmt.Sprintf("Claude login: %v", err)}
+		return []string{fmt.Sprintf("%s login: %v", tool, err)}
 	}
 	err = writeUserFileAt(dir, name, data, user)
 	if err != nil {
-		return []string{fmt.Sprintf("Claude login: write ~/%s: %v", claudeCredentialsFile, err)}
+		return []string{fmt.Sprintf("%s login: write ~/%s: %v", tool, path, err)}
 	}
 	return nil
+}
+
+// codexCredentials is Codex's credentials file with a ChatGPT login.
+type codexCredentials struct {
+	AuthMode string      `json:"auth_mode"`
+	APIKey   *string     `json:"OPENAI_API_KEY"` // null: Codex uses the login.
+	Tokens   codexTokens `json:"tokens"`
+	// LastRefresh keeps Codex from refreshing at once: the access token tells no expiry.
+	LastRefresh time.Time `json:"last_refresh"`
+}
+
+type codexTokens struct {
+	IDToken      string `json:"id_token"`
+	AccessToken  string `json:"access_token"`
+	RefreshToken string `json:"refresh_token"`
+	AccountID    string `json:"account_id,omitempty"`
+}
+
+// setupCodexLogin writes Codex's login with the placeholders of the host's login like
+// setupClaudeLogin. Nothing of an old file stays: all of it belongs to one account.
+func setupCodexLogin(user *guestUser, login *seed.CodexLogin) []string {
+	if login == nil {
+		return nil
+	}
+	return writeLogin(user, "Codex", codexCredentialsFile, func([]byte) ([]byte, error) {
+		return json.Marshal(codexCredentials{
+			AuthMode: "chatgpt",
+			Tokens: codexTokens{
+				IDToken:      login.IDToken,
+				AccessToken:  login.AccessToken,
+				RefreshToken: login.RefreshToken,
+				AccountID:    login.AccountID,
+			},
+			LastRefresh: time.Now().UTC(),
+		})
+	})
 }
 
 // parseClaudeCredentials returns the entries of a credentials file and the plan of its

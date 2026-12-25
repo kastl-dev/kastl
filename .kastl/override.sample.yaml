@@ -57,6 +57,10 @@ credentials:
   # login is kept on this computer and shared by all VMs. No file or command.
   claude:
     service: claude
+  # Your ChatGPT plan for OpenAI's Codex in the VM: run 'codex login' once (see Codex in the
+  # VM in the guide), kept and shared like the Claude login.
+  codex:
+    service: codex
   # GH_TOKEN and GITHUB_TOKEN for gh, git over HTTPS and the API (github.com,
   # api.github.com, uploads.github.com). Default source: 'gh auth token'.
   github:

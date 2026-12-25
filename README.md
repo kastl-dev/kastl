@@ -114,7 +114,7 @@ kastl version
   itself (it comes back with `kastl fetch`). The config cannot run host commands, read host
   variables or reach host paths outside the project.
 - The VM holds no credentials and never pushes; its hooks and git config never run on the host.
-  API tokens, container registry logins and your Claude login stay on the host: the VM only gets
+  API tokens, container registry logins and your Claude and Codex logins stay on the host: the VM only gets
   placeholders, which kastl replaces with the secret on the way out
   ([credentials](docs/guide.md#credentials)).
 - `kastl merge` marks files that run on the host (build files, scripts, CI, `.kastl/` …) with ⚠

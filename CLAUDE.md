@@ -139,9 +139,11 @@ guest API answers, and `.kastl/config.yaml` itself (it comes back with `kastl fe
   never the daemon, parses the guest's traffic) replaces them only in requests over TLS to the
   credential's hosts (request `Host` must equal the SNI), and masks secrets in answers. The
   proxy's CA is per VM, name-constrained to the credential hosts and their subdomains (critical,
-  all IPs excluded; X.509 cannot express exact names), its key stays on the host. Claude logins live in
-  `$XDG_DATA_HOME/kastl/credentials` (inside `kastlDirs`); a VM's `/login` is stored only while
-  none is, so a VM cannot swap the account under the others. Host-side error details (paths,
+  all IPs excluded; X.509 cannot express exact names), its key stays on the host. Claude and Codex
+  logins live in `$XDG_DATA_HOME/kastl/credentials` (inside `kastlDirs`); a VM's login is stored
+  only while none is, so a VM cannot swap the account under the others. Codex's access token goes
+  only to the paths of chatgpt.com it needs (`codexPathAllowed`), never to the rest of the ChatGPT
+  account, and its ID token is never exchanged for an API key. Host-side error details (paths,
   credential command output) stay on the host. Tokens a container registry hands out for a
   secret are kept on the host as well (placeholders in the VM, `egress/registry.go`).
 - With a host list the egress proxy decides by host name (SNI, HTTP `Host`), never by the address
@@ -222,7 +224,7 @@ internal/vm/          cloud-hypervisor binary selection, arguments, REST client
 internal/embedded/    embedded assets (cloud-hypervisor, vmlinux, kastl-agent, git-lfs-transfer, e2fsck)
 internal/vmnet/       passt, pasta namespace, blocked ranges   internal/vmfs/   virtiofsd
 internal/netfilter/   nftables filter + routes in the passt namespace (not linked into the agent)
-internal/egress/      egress proxy (host lists, DNS, credential injection, Claude login), its CA
+internal/egress/      egress proxy (host lists, DNS, credential injection, Claude/Codex login), its CA
 internal/vsock/       hybrid vsock dialer and pipe
 internal/daemon/      supervisor (closer), port forwarding, host route watcher, mount change watcher
 internal/agent/       guest init implementation          internal/agentclient/ host client for it

@@ -1,7 +1,7 @@
 # kastl user guide
 
 This guide explains how to work with kastl day to day: setting up a project, reviewing what
-happens in the VM, editors, remote access, Claude Code, network rules, host-only settings and GPU
+happens in the VM, editors, remote access, Claude Code, Codex, network rules, host-only settings and GPU
 passthrough. For installation and the list of commands see the [README](../README.md); for how
 kastl works inside see [architecture.md](architecture.md).
 
@@ -146,7 +146,7 @@ the copied tree. Permissions are kept without setuid, setgid and sticky bits, an
 the login user. Devices, sockets and FIFOs are skipped.
 
 Copying goes from the host into the VM only: changes come back as commits through `kastl fetch` and
-the review. kastl refuses to copy its own directories (VM keys, local overrides, Claude logins), and
+the review. kastl refuses to copy its own directories (VM keys, local overrides, Claude and Codex logins), and
 does not write into the repository's `.git`. The image must have been built by a kastl that knows
 `kastl cp` (`kastl restart --rebuild` otherwise).
 
@@ -377,6 +377,45 @@ env:
 > token in `env`, use a separate token per VM and revoke it after `kastl destroy`. What claude
 > changes still comes back only through `kastl fetch` and `kastl merge`.
 
+## Codex in the VM
+
+OpenAI's [Codex](https://developers.openai.com/codex) works the same way with your ChatGPT plan.
+Install it in the image, system-wide as well (e.g. `npm install -g @openai/codex`), and add the
+credential to the [local override](#local-override):
+
+```yaml
+credentials:
+  codex:
+    service: codex
+```
+
+Then `kastl restart` and log in once. The browser on the host has to reach Codex in the VM at the
+end of the login, so forward its port meanwhile:
+
+```sh
+ssh -N -L 1455:127.0.0.1:1455 kastl-<vm>   # on the host, until you are logged in
+codex login                                # in kastl shell: open the printed URL on the host
+```
+
+`codex login --device-auth` needs no port, but a ChatGPT workspace may not allow it. If the port
+cannot be forwarded, copy the `http://127.0.0.1:1455/…` address the browser fails to open and run
+`curl -L '<address>'` in a second `kastl shell`.
+
+As with Claude, the login stays on the host, shared by all your VMs with this credential; the VM
+gets placeholder tokens and the name of your plan. To switch accounts, delete
+`~/.local/share/kastl/credentials/codex.json` on the host and log in again. `codex logout` in a VM
+does not end the login of the others.
+
+Codex reaches its models and your usage limits, not the rest of your ChatGPT account: its plugins
+and connected apps do not work and give a warning at the start. Codex talks HTTPS instead of
+WebSockets, and realtime voice does not work. For an API key instead of the plan, use the
+[`openai`](#credentials) credential.
+
+> [!NOTE]
+> This relies on how Codex stores and refreshes its login. If an update of Codex changes that, the
+> login works again only after an update of kastl. ChatGPT workspaces that use another server than
+> chatgpt.com are not supported (`kastl status` tells so at `Inject: codex`).
+
 ## Network
 
 `network.internet` decides what the VM reaches:
@@ -388,8 +427,8 @@ env:
 | `false` | nothing: the VM has no network device at all |
 
 SSH, forwarded ports and [host ports](#host-ports) work in every case, because they use vsock.
-[Credentials](#credentials) let the VM use API tokens and your Claude login without ever holding
-them.
+[Credentials](#credentials) let the VM use API tokens and your Claude or Codex login without ever
+holding them.
 
 ### What is blocked
 
@@ -492,6 +531,8 @@ in the [local override](#local-override):
 credentials:
   claude:
     service: claude        # your Claude subscription, see Claude Code in the VM
+  codex:
+    service: codex         # your ChatGPT plan, see Codex in the VM
   github:
     service: github        # GH_TOKEN and GITHUB_TOKEN, secret from 'gh auth token'
   openai:
@@ -512,6 +553,7 @@ credentials:
 | Service | Hosts | Environment | Secret by default |
 | --- | --- | --- | --- |
 | `claude` | api.anthropic.com, claude.ai, console.anthropic.com, mcp-proxy.anthropic.com, platform.claude.com | (Claude Code's own login) | your login with `/login`; one `claude` credential per VM; with `anthropic` too, Claude Code uses the API key (`start` warns) |
+| `codex` | auth.openai.com, chatgpt.com (only what Codex needs) | (Codex's own login) | your login with `codex login`; one `codex` credential per VM, also next to `claude` |
 | `anthropic` | api.anthropic.com | `ANTHROPIC_API_KEY` | `command` or `file` needed |
 | `github` | github.com, api.github.com, uploads.github.com | `GH_TOKEN`, `GITHUB_TOKEN` | `gh auth token` |
 | `openai` | api.openai.com | `OPENAI_API_KEY` | `command` or `file` needed |

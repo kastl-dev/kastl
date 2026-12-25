@@ -27,6 +27,8 @@ type egressSetup struct {
 	CA string
 	// Claude is the login of the claude credential for the guest (placeholders).
 	Claude *seed.ClaudeLogin
+	// Codex is the login of the codex credential for the guest (placeholders).
+	Codex *seed.CodexLogin
 	// Registries are the container registry logins for the guest (placeholders).
 	Registries []seed.RegistryLogin
 	// Env are the placeholders of the credentials, by environment variable.
@@ -84,11 +86,16 @@ func (w *workspace) prepareEgress(ctx context.Context, interactive bool, warn io
 			setup.Env[serverEnv] = server // Not a secret: the server's URL, e.g. for tea.
 		}
 		if credential.Login() {
-			login, err := egress.TokenStore{Dir: spec.TokenDir}.SeedLogin(credential.Name)
+			store := egress.TokenStore{Dir: spec.TokenDir}
+			var err error
+			if credential.Service == config.ServiceCodex {
+				setup.Codex, err = store.SeedCodexLogin(credential.Name)
+			} else {
+				setup.Claude, err = store.SeedLogin(credential.Name)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("credential %s: %w", credential.Name, err)
 			}
-			setup.Claude = login
 			continue
 		}
 		source, _ := daemon.CredentialSourceFromConfig(credential)
@@ -150,19 +157,24 @@ func egressWarnings(cfg *config.Config) []string {
 		}
 	}
 	for _, credential := range cfg.Credentials {
-		if !credential.Login() {
-			continue
+		var tool string
+		var preferred []string // environment variables the tool prefers over its login
+		switch credential.Service {
+		case config.ServiceClaude:
+			tool, preferred = "Claude Code", []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+		case config.ServiceCodex:
+			tool, preferred = "Codex", []string{"CODEX_API_KEY"}
 		}
-		for _, name := range []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"} {
+		for _, name := range preferred {
 			_, set := cfg.Env[name]
 			if set {
-				warnings = append(warnings, fmt.Sprintf("env %s: Claude Code prefers it over the login of credential %s",
-					name, credential.Name))
+				warnings = append(warnings, fmt.Sprintf("env %s: %s prefers it over the login of credential %s",
+					name, tool, credential.Name))
 			}
 			for _, other := range cfg.Credentials {
 				if slices.Contains(other.Resolved().Env, name) {
-					warnings = append(warnings, fmt.Sprintf("credential %s sets %s: Claude Code prefers it over the "+
-						"login of credential %s (bills the API key instead of the subscription)", other.Name, name, credential.Name))
+					warnings = append(warnings, fmt.Sprintf("credential %s sets %s: %s prefers it over the "+
+						"login of credential %s (bills the API key instead of the subscription)", other.Name, name, tool, credential.Name))
 				}
 			}
 		}
@@ -266,16 +278,28 @@ func requireAgentLevel(info state.ImageInfo, needed int, features string) error 
 	return nil
 }
 
-// claudePlanWarning returns a warning if the VM uses a Claude login but the guest agent of its
-// root disk does not write the plan, else "". Not an error like requireAgentLevel: claude in
-// the VM works without it.
-func claudePlanWarning(info state.ImageInfo, cfg *config.Config) string {
-	if info.AgentLevel >= seed.ClaudePlanAgentLevel || !cfg.Network.InternetEnabled() ||
-		!slices.ContainsFunc(cfg.Credentials, config.Credential.Login) {
-		return ""
+// oldAgentLoginWarnings returns warnings if the VM uses a login that the guest agent of its
+// root disk does not write (completely). Not an error like requireAgentLevel: logging in
+// inside the VM still works.
+func oldAgentLoginWarnings(info state.ImageInfo, cfg *config.Config) []string {
+	if !cfg.Network.InternetEnabled() {
+		return nil // Credentials are not used.
 	}
-	return "the root disk was built by an older kastl whose guest agent does not write the plan into the " +
-		"Claude login, so editors may ask to log in again: rebuild the image with 'kastl restart --rebuild'"
+	var warnings []string
+	for _, credential := range cfg.Credentials {
+		var problem string
+		switch {
+		case credential.Service == config.ServiceClaude && info.AgentLevel < seed.ClaudePlanAgentLevel:
+			problem = "does not write the plan into the Claude login, so editors may ask to log in again"
+		case credential.Service == config.ServiceCodex && info.AgentLevel < seed.CodexAgentLevel:
+			problem = "does not write the Codex login, so every new VM needs 'codex login'"
+		default:
+			continue
+		}
+		warnings = append(warnings, fmt.Sprintf("the root disk was built by an older kastl whose guest agent %s: "+
+			"rebuild the image with 'kastl restart --rebuild'", problem))
+	}
+	return warnings
 }
 
 // neededAgentLevel returns the agent level the VM needs for the egress features cfg uses

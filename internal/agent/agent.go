@@ -171,6 +171,7 @@ func run(logger *slog.Logger, reexecErr error) (time.Time, error) {
 	caEnv, caWarnings := setupEgressCA(logger, reaper, "/", cfg.EgressCA)
 	warnings.addAll(caWarnings)
 	warnings.addAll(setupClaudeLogin(user, cfg.Claude))
+	warnings.addAll(setupCodexLogin(user, cfg.Codex))
 	warnings.addAll(setupRegistryLogins(user, cfg.Registries))
 	env, sessionWarnings, err := setupSession(withDefaults(cfg.Env, caEnv), user)
 	warnings.addAll(sessionWarnings)

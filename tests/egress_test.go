@@ -41,8 +41,11 @@ const (
 	credHost    = "api.cred.test"
 	claudeHost  = "platform.claude.test"
 	// profileHost is real: the proxy asks it for the plan of a Claude login.
-	profileHost  = "api.anthropic.com"
-	registryHost = "registry.e2e.test"
+	profileHost = "api.anthropic.com"
+	// codexAuthHost and codexHost are real: the login of Codex is only used for them.
+	codexAuthHost = "auth.openai.com"
+	codexHost     = "chatgpt.com"
+	registryHost  = "registry.e2e.test"
 	// credSecret is the secret of the custom credential, in a file on the host.
 	credSecret = "s3cr3t-from-the-host"
 )
@@ -74,6 +77,13 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		})
 		return
 	}
+	if host == codexAuthHost && req.URL.Path == "/oauth/token" {
+		w.Header().Set("Content-Type", "application/json")
+		idToken := "e30." + base64.RawURLEncoding.EncodeToString([]byte(
+			`{"email":"me@example.com","https://api.openai.com/auth":{"chatgpt_plan_type":"business","chatgpt_account_id":"acct-e2e"}}`)) + ".REAL-E2E"
+		_, _ = fmt.Fprintf(w, `{"id_token":%q,"access_token":"codex-REAL-E2E","refresh_token":"rt_REAL-E2E","expires_in":3600}`, idToken)
+		return
+	}
 	if host == profileHost && req.URL.Path == "/api/oauth/profile" {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = fmt.Fprint(w, `{"organization":{"organization_type":"claude_team"}}`)
@@ -97,7 +107,7 @@ func TestVMEgress(t *testing.T) {
 	}
 	root, rootPath := testRootCA(t)
 	server := &upstream{auth: map[string]string{}}
-	tlsAddr := startTLSServer(t, hostIP, root, server, allowedHost, blockedHost, credHost, claudeHost, profileHost)
+	tlsAddr := startTLSServer(t, hostIP, root, server, allowedHost, blockedHost, credHost, claudeHost, profileHost, codexAuthHost, codexHost)
 	plainAddr := startPlainServer(t, hostIP, server)
 	registry := newOCIRegistry(t, registryHost, credSecret)
 	registryAddr := startTLSServer(t, hostIP, root, registry, registryHost)
@@ -116,6 +126,7 @@ network:
 		egress.TestHostsEnv + "=" + strings.Join([]string{
 			allowedHost + "=" + tlsAddr, blockedHost + "=" + tlsAddr, credHost + "=" + tlsAddr,
 			claudeHost + "=" + tlsAddr, profileHost + "=" + tlsAddr, plainHost + "=" + plainAddr, registryHost + "=" + registryAddr,
+			codexAuthHost + "=" + tlsAddr, codexHost + "=" + tlsAddr,
 		}, ","),
 		egress.TestRootCAEnv + "=" + rootPath,
 	}
@@ -133,6 +144,8 @@ credentials:
   claude:
     service: claude
     hosts: [%s]
+  codex:
+    service: codex
   registry:
     service: gitea
     hosts: [%s]
@@ -151,7 +164,7 @@ credentials:
 			rootPEM, err := os.ReadFile(rootPath)
 			require.NoError(t, err)
 			p.Exec("cat > /tmp/upstream-root.pem <<'EOF'\n" + string(rootPEM) + "EOF")
-			assert.Contains(t, out, "credentials claude, custom, registry")
+			assert.Contains(t, out, "credentials claude, codex, custom, registry")
 			status := p.Kastl("status")
 			assert.Contains(t, status, "Internet:  only "+allowedHost+", "+plainHost)
 			assert.Contains(t, status, "Inject:    custom → "+credHost+" (ready)")
@@ -205,7 +218,7 @@ credentials:
 				"the answer is masked")
 			statusEventually(t, p, "(ready, used 1×)")
 		}},
-		{"claudeLogin", func(t *testing.T, p *project) {
+		{"logins", func(t *testing.T, p *project) {
 			// The code exchange of /login in Claude Code: the tokens stay on the host.
 			out := p.Exec(`curl -sS --fail -H 'Content-Type: application/json' ` +
 				`-d '{"grant_type":"authorization_code","code":"abc"}' https://` + claudeHost + `/v1/oauth/token`)
@@ -226,8 +239,22 @@ credentials:
 			assert.Equal(t, "Bearer sk-ant-oat01-REAL-E2E", server.lastAuth(claudeHost))
 			statusEventually(t, p, "(logged in")
 
-			// Every start writes the placeholders for Claude Code.
+			// The code exchange of 'codex login'.
+			out = p.Exec(`curl -sS --fail -d 'grant_type=authorization_code&code=abc&client_id=app' https://` + codexAuthHost + `/oauth/token`)
+			assert.Contains(t, out, egress.CodexAccessPlaceholder)
+			assert.NotContains(t, out, "REAL-E2E")
+			codexAuth := `-H "Authorization: Bearer ` + egress.CodexAccessPlaceholder + `" https://` + codexHost
+			p.Exec(`curl -sS --fail ` + codexAuth + `/backend-api/codex/models`)
+			assert.Equal(t, "Bearer codex-REAL-E2E", server.lastAuth(codexHost))
+			assert.Equal(t, "403", p.Exec(`curl -sS -o /dev/null -w '%{http_code}' `+codexAuth+`/backend-api/conversations`),
+				"the token is not for the rest of the account")
+
+			// Every start writes the placeholders for Claude Code and Codex.
 			p.Kastl("restart")
+			codex := p.Exec("cat ~/.codex/auth.json")
+			assert.Contains(t, codex, `"access_token":"`+egress.CodexAccessPlaceholder+`"`)
+			assert.Contains(t, codex, `"account_id":"acct-e2e"`)
+			assert.NotContains(t, codex, "REAL-E2E")
 			credentials := p.Exec("cat ~/.claude/.credentials.json")
 			assert.Contains(t, credentials, `"accessToken":"`+egress.ClaudeAccessPlaceholder+`"`)
 			assert.Contains(t, credentials, `"subscriptionType":"team"`)

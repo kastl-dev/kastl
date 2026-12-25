@@ -163,7 +163,7 @@ type CredentialService struct {
 	// host (self-hosted services whose tools need the server, e.g. tea), unless env sets it.
 	ServerEnv string
 	// Login marks a service whose secret comes from a login inside the VM (the Claude
-	// subscription), so it takes no file or command.
+	// subscription, the ChatGPT plan of Codex), so it takes no file or command.
 	Login bool
 	// Registry is the default of Credential.Registry.
 	Registry bool
@@ -172,6 +172,7 @@ type CredentialService struct {
 // Credential services (CredentialService presets).
 const (
 	ServiceClaude    = "claude"
+	ServiceCodex     = "codex"
 	ServiceAnthropic = "anthropic"
 	ServiceGitHub    = "github"
 	ServiceOpenAI    = "openai"
@@ -188,6 +189,9 @@ func CredentialServices() map[string]CredentialService {
 				"mcp-proxy.anthropic.com", "platform.claude.com"},
 			Login: true,
 		},
+		// The ChatGPT plan of OpenAI's Codex: log in once with 'codex login' in a VM; the tokens
+		// stay on the host like Claude's.
+		ServiceCodex:     {Hosts: []string{"auth.openai.com", "chatgpt.com"}, Login: true},
 		ServiceAnthropic: {Hosts: []string{"api.anthropic.com"}, Env: []string{"ANTHROPIC_API_KEY"}},
 		ServiceGitHub: {
 			Hosts:   []string{"github.com", "api.github.com", "uploads.github.com"},
@@ -245,7 +249,7 @@ func (c Credential) Resolved() Credential {
 	return out
 }
 
-// Login reports whether the secret comes from a login inside the VM (Claude subscription).
+// Login reports whether the secret comes from a login inside the VM (Claude, Codex).
 func (c Credential) Login() bool {
 	return CredentialServices()[c.Service].Login
 }
@@ -306,10 +310,10 @@ func validateCredential(c Credential) error {
 	}
 	if c.Login() {
 		if c.File != "" || len(c.Command) > 0 {
-			return fmt.Errorf("%s: service %s takes no file or command: log in inside the VM (e.g. /login in Claude Code)", field, c.Service)
+			return fmt.Errorf("%s: service %s takes no file or command: log in inside the VM (/login in Claude Code, codex login)", field, c.Service)
 		}
 		if len(c.Env) > 0 {
-			return fmt.Errorf("%s.env: service %s sets no environment variables (Claude Code would prefer them over the subscription login)", field, c.Service)
+			return fmt.Errorf("%s.env: service %s sets no environment variables (the tool would prefer them over the subscription login)", field, c.Service)
 		}
 	} else {
 		switch {

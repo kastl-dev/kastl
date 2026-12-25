@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -177,6 +178,48 @@ func TestSetupClaudeLoginPlan(t *testing.T) {
 	entries, plan := parseClaudeCredentials([]byte("null"))
 	assert.NotNil(t, entries)
 	assert.Empty(t, plan)
+}
+
+func TestSetupCodexLogin(t *testing.T) {
+	home := t.TempDir()
+	user := &guestUser{Name: "dev", UID: os.Getuid(), GID: os.Getgid(), Home: home}
+	path := filepath.Join(home, codexCredentialsFile)
+	login := &seed.CodexLogin{IDToken: "a.b.kastl-placeholder", AccessToken: "c.d.kastl-placeholder", RefreshToken: "rt_kastl-placeholder", AccountID: "acct"}
+	assert.Empty(t, setupCodexLogin(user, nil))
+	assert.NoDirExists(t, filepath.Dir(path))
+
+	assert.Empty(t, setupCodexLogin(user, login))
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	var written map[string]any
+	require.NoError(t, json.Unmarshal(data, &written))
+	refreshed, err := time.Parse(time.RFC3339, written["last_refresh"].(string))
+	require.NoError(t, err)
+	assert.WithinDuration(t, time.Now(), refreshed, time.Minute)
+	delete(written, "last_refresh")
+	assert.Equal(t, map[string]any{
+		"auth_mode": "chatgpt", "OPENAI_API_KEY": nil,
+		"tokens": map[string]any{
+			"id_token": login.IDToken, "access_token": login.AccessToken, "refresh_token": login.RefreshToken, "account_id": "acct",
+		},
+	}, written)
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
+
+	// Placeholders of another account are replaced, a login of the VM's own stays.
+	login.AccountID = "other"
+	assert.Empty(t, setupCodexLogin(user, login))
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Contains(t, string(data), `"account_id":"other"`)
+	require.NoError(t, os.WriteFile(path, []byte(`{"tokens":{"access_token":"own"}}`), 0o600))
+	warnings := setupCodexLogin(user, login)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0], "~/.codex/auth.json holds a Codex login of the VM itself")
+	data, err = os.ReadFile(path)
+	require.NoError(t, err)
+	assert.Equal(t, `{"tokens":{"access_token":"own"}}`, string(data))
 }
 
 func TestSetupClaudeLoginRefusesSymlinkedDirectory(t *testing.T) {

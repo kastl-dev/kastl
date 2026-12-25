@@ -47,7 +47,7 @@ type Spec struct {
 	// CACert, CAKey are the PEM files of the VM's CA (with credentials).
 	CACert string `json:"caCert,omitempty"`
 	CAKey  string `json:"caKey,omitempty"`
-	// TokenDir holds the logins of login credentials (Claude), shared by all VMs.
+	// TokenDir holds the logins of login credentials (Claude, Codex), shared by all VMs.
 	TokenDir string `json:"tokenDir,omitempty"`
 	// TestHosts resolve names to fixed addresses (with a port: connections to any port of
 	// the name go there) and TestRootCA is an additional root
@@ -75,7 +75,7 @@ type Credential struct {
 	Headers []string `json:"headers,omitempty"`
 	// Placeholder is what the VM sends instead of the secret.
 	Placeholder string `json:"placeholder"`
-	// Login marks the Claude subscription (tokens from logins in the VM, see claude.go).
+	// Login marks a subscription (tokens from logins in the VM, see claude.go and codex.go).
 	Login bool `json:"login,omitempty"`
 	// Registry marks a container registry: tokens its token endpoint hands out for the
 	// secret are kept out of the VM too (see registry.go).
@@ -95,6 +95,9 @@ func CredentialFromConfig(c config.Credential) Credential {
 	}
 	if out.Login {
 		out.Placeholder = ClaudeAccessPlaceholder
+		if c.Service == config.ServiceCodex {
+			out.Placeholder = CodexAccessPlaceholder
+		}
 	}
 	return out
 }

@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kastl-dev/kastl/internal/config"
 )
 
 const (
@@ -143,6 +145,12 @@ func NewProxy(spec Spec) (*Proxy, error) {
 
 // newLogin returns the adapter of a login credential; client connects to its hosts.
 func (p *Proxy) newLogin(credential Credential, client *http.Client) loginAdapter {
+	if credential.Service == config.ServiceCodex {
+		return &codexLogin{loginState: loginState{
+			name: credential.Name, store: TokenStore{Dir: p.spec.TokenDir}, client: client, status: p.status, log: p.guestLog,
+			hint: "run codex login in the VM",
+		}}
+	}
 	login := &claudeLogin{loginState: loginState{
 		name: credential.Name, store: TokenStore{Dir: p.spec.TokenDir}, client: client, status: p.status, log: p.guestLog,
 		hint: "run claude in the VM and log in with /login",

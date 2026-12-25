@@ -269,9 +269,8 @@ func (w *workspace) start(ctx context.Context, opts startOptions) (err error) {
 	if err != nil {
 		return err
 	}
-	planWarning := claudePlanWarning(info, w.Cfg)
-	if planWarning != "" {
-		fmt.Fprintf(os.Stderr, "warning: %s\n", planWarning)
+	for _, warning := range oldAgentLoginWarnings(info, w.Cfg) {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", warning)
 	}
 
 	// Before sshHost: the host description carries the port to finishStart.
@@ -420,6 +419,7 @@ func (w *workspace) prepareDisks(
 		cfgSeed.Egress = true
 		cfgSeed.EgressCA = egressSetup.CA
 		cfgSeed.Claude = egressSetup.Claude
+		cfgSeed.Codex = egressSetup.Codex
 		cfgSeed.Registries = egressSetup.Registries
 	}
 	err = w.Paths.WriteSeed(cfgSeed)

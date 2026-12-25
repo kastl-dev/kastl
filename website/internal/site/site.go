@@ -72,7 +72,7 @@ func Docs() []Doc {
 			Slug:     "guide",
 			RepoPath: "docs/guide.md",
 			Nav:      "User guide",
-			Summary:  "Projects, reviewing VM commits, the overview UI, Zed, remote access, Claude Code, network rules, local overrides and GPU passthrough.",
+			Summary:  "Projects, reviewing VM commits, the overview UI, Zed, remote access, Claude Code, Codex, network rules, local overrides and GPU passthrough.",
 		},
 		{
 			Slug:     "config",

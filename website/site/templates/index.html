@@ -136,7 +136,7 @@ kastl start
       <li class="timeline-step">
         <div class="timeline-text">
           <h3><span class="step">5</span>Work in the VM</h3>
-          <p>Open a shell, connect Zed over SSH or run Claude Code, logged in with your Claude
+          <p>Open a shell, connect Zed over SSH or run Claude Code or Codex, logged in with your
             subscription that stays on the host. The VM has no credentials and reaches the
             internet, or only the hosts you list, never your network.
             Hand it files from the host with <code>kastl cp</code>, or a folder read-only until it stops
@@ -193,7 +193,7 @@ kastl merge    # review, then fast-forward
         <a class="more" href="/docs/guide/#credentials">How credentials stay on the host →</a></p>
     </div>
     <ul class="checklist">
-      <li><strong>No credentials, no push.</strong> The VM never pushes; its hooks and git config never run on the host. API tokens, container registry logins and your Claude login stay on the host: the VM only gets placeholders, which kastl replaces with the secret on the way out.</li>
+      <li><strong>No credentials, no push.</strong> The VM never pushes; its hooks and git config never run on the host. API tokens, container registry logins and your Claude and Codex logins stay on the host: the VM only gets placeholders, which kastl replaces with the secret on the way out.</li>
       <li><strong>Untrusted config.</strong> <code>.kastl/config.yaml</code> comes back with <code>kastl fetch</code> too. It cannot run host commands, read host variables or reach host paths outside the project.</li>
       <li><strong>Internet only.</strong> The VM never reaches the LAN, VPNs or the host, or only the hosts you list. SSH and forwarded ports use vsock, not the network.</li>
       <li><strong>Host-only settings.</strong> Resources, secrets, extra mounts and GPUs live in a local override no commit can change.</li>
@@ -219,8 +219,8 @@ kastl merge    # review, then fast-forward
       </div>
       <div class="card">
         <h3>Editors and agents</h3>
-        <p><code>kastl zed</code> opens the project in Zed over SSH. Claude Code in the VM uses
-          your subscription login, kept on the host.</p>
+        <p><code>kastl zed</code> opens the project in Zed over SSH. Claude Code and Codex in the VM
+          use your subscription login, kept on the host.</p>
       </div>
       <div class="card">
         <h3>Overview UI</h3>
@@ -243,7 +243,7 @@ kastl merge    # review, then fast-forward
       </div>
       <div class="card">
         <h3>Secrets stay on the host</h3>
-        <p>API tokens, registry logins and your Claude login never enter the VM: it gets placeholders,
+        <p>API tokens, registry logins and your Claude and Codex logins never enter the VM: it gets placeholders,
           which kastl swaps for the secret on the way out. <a href="/docs/guide/#credentials">Credentials →</a></p>
       </div>
     </div>

@@ -17,8 +17,12 @@
 
 - [ ] e2e: rootless podman containers and a rootful container bridge in proxy mode, host ports
       with `internet: false`
-- [ ] More adapters for OAuth logins with token refresh like the Claude one (static tokens
-      already work)
+- [ ] More adapters for OAuth logins with token refresh like those of Claude and Codex (static
+      tokens already work)
+- [x] Codex login with the ChatGPT plan (unit tests; e2e with a fake OpenAI: `TestVMEgress/logins`;
+      Codex 0.180.0 through the proxy against a fake; the design with a real plan in a prototype)
+- [ ] Codex: test the finished `service: codex` with a real plan, also the interactive UI, long
+      sessions and several VMs
 
 ## Configuration
 

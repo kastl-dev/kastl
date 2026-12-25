@@ -659,7 +659,7 @@ func kastlDirOverlap(realPath string, kastlDirs []string) (string, error) {
 
 // OutsideKastlDirs resolves the symlinks of the host path and returns the result. It fails if
 // the path is, contains or lies in one of kastl's own directories (kastlDirs: keys and disks
-// of all VMs, overrides with their environment, Claude logins), like a mount source of the
+// of all VMs, overrides with their environment, Claude and Codex logins), like a mount source of the
 // local override: 'kastl cp' must not hand them to a VM either.
 func OutsideKastlDirs(path string, kastlDirs []string) (string, error) {
 	realPath, err := filepath.EvalSymlinks(path)

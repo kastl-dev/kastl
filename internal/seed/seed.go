@@ -17,7 +17,7 @@ const (
 	// AgentLevel is the level of the guest agent kastl puts into images, recorded with each
 	// root disk (state.ImageInfo): raised when the agent learns something an older one
 	// would silently ignore in the seed, or a mode or endpoint the host relies on.
-	AgentLevel = 6
+	AgentLevel = 7
 	// EgressAgentLevel is the agent level that runs the egress proxy network (host lists,
 	// credentials) and host ports.
 	EgressAgentLevel = 2
@@ -31,6 +31,8 @@ const (
 	// ClaudePlanAgentLevel is the agent level that writes the plan into the Claude login
 	// (ClaudeLogin.SubscriptionType).
 	ClaudePlanAgentLevel = 6
+	// CodexAgentLevel is the agent level that writes the Codex login (Seed.Codex).
+	CodexAgentLevel = 7
 	// ReceiveArg is the argument that runs the agent binary as the receiver of 'kastl cp'
 	// in an SSH session of the login user instead of as init.
 	ReceiveArg = "receive"
@@ -151,6 +153,9 @@ type Seed struct {
 	// Claude holds the Claude Code login kept on the host (credentials with service
 	// claude); the agent writes it with placeholder tokens for the login user.
 	Claude *ClaudeLogin `json:"claude,omitempty"`
+	// Codex is the host's ChatGPT login for Codex (credentials with service codex), nil
+	// without one.
+	Codex *CodexLogin `json:"codex,omitempty"`
 	// Registries are container registry logins (credentials with registry): the agent
 	// writes them for the login user into ~/.config/containers/auth.json (podman, buildah,
 	// skopeo) and ~/.docker/config.json, with placeholders as passwords.
@@ -174,6 +179,18 @@ type ClaudeLogin struct {
 	// PlanKnown tells that the host learned the plan: an empty SubscriptionType then means an
 	// account without one, and a plan in the VM's file is outdated.
 	PlanKnown bool `json:"planKnown,omitempty"`
+}
+
+// CodexLogin describes the ChatGPT login of the host for Codex (see package egress): the
+// agent writes ~/.codex/auth.json with these placeholders.
+type CodexLogin struct {
+	// IDToken is an unsigned JWT that names the account and its plan, which Codex reads.
+	IDToken string `json:"idToken"`
+	// AccessToken and RefreshToken are the placeholders the egress proxy replaces.
+	AccessToken  string `json:"accessToken"`
+	RefreshToken string `json:"refreshToken"`
+	// AccountID is the ChatGPT workspace; Codex sends it with every request.
+	AccountID string `json:"accountId,omitempty"`
 }
 
 // MaxTZifSize bounds a zoneinfo file passed in the seed; real ones are a few KiB.

@@ -287,6 +287,25 @@ repo status 15 s; 5 s at shutdown).
   out. The proxy asks `api.anthropic.com/api/oauth/profile` for it itself (`learnPlan`: after a
   login or refresh, and at its start if it was not learned yet, which reaches the VMs with
   their next start), never taking it from a VM.
+- ChatGPT login of Codex (`service: codex`, `codex.go`; `login.go` holds what it shares with
+  Claude's: `loginAdapter`, token store, decoding): `POST auth.openai.com/oauth/token` works like
+  Claude's token endpoint, every other grant is refused (403), above all the exchange of the ID
+  token for an API key. `/oauth/revoke` with a placeholder is answered locally, so `codex logout`
+  in one VM does not end the login of all. Codex decodes its tokens (JWTs) without checking the
+  signature, so the placeholders are unsigned JWTs with the signature `kastl-placeholder`: the ID
+  token names plan, user and workspace (`codexIDPlaceholder`, no e-mail address), the access token
+  has no expiry and is always the same. Codex therefore does not refresh in time; the proxy does it
+  before it uses a token with less than 5 min left or one the backend answered with 401 (at most
+  once a minute, a VM can provoke it), under the lock of the store and with a request of its own.
+  A refresh token OpenAI calls expired, reused or invalid (`isDeadCodexLogin`) removes the login;
+  after other failures a valid token stays in use.
+  chatgpt.com serves the whole ChatGPT account, so the access token goes only to
+  `/backend-api/codex/…` and single `/backend-api/wham/…` paths (`codexPathAllowed`; 403 otherwise,
+  also for paths a server might normalize). WebSockets are refused with 426, on which Codex changes
+  to HTTPS at once (it retries for seconds after the 501 of other credentials). If the account
+  check names another backend for the workspace, `kastl status` tells so; the token never goes
+  there. The agent writes `~/.codex/auth.json` (`seed.CodexLogin`, `seed.CodexAgentLevel`) unless
+  it holds a login of the VM's own.
 - Host ports (`network.hostPorts`, override only, every network mode): the agent listens on
   127.0.2.1:<port> (`/etc/hosts`: `host.kastl.internal`) and connects over vsock port 1002 with
   `PORT <n>`; the daemon (`<vsock socket>_1002`) accepts only listed ports that are neither this VM's

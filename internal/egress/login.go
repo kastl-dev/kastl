@@ -34,6 +34,14 @@ type loginAdapter interface {
 	// handle answers the requests of the login itself (token endpoint) to host. It returns
 	// false for others, which are forwarded.
 	handle(w http.ResponseWriter, req *http.Request, host string) bool
+	// permits reports whether the access token may be sent with req to host.
+	permits(req *http.Request, host string) bool
+	// upgradeStatus is the answer to a connection upgrade (WebSocket) with the access token,
+	// which the proxy cannot mask and so refuses.
+	upgradeStatus() int
+	// answered sees the decoded answer to a request that may have carried the access token,
+	// before it is masked. It may read the body only if it puts it back.
+	answered(resp *http.Response) error
 }
 
 // LoginTokens are the real tokens of a login, as stored on the host.
@@ -47,6 +55,8 @@ type LoginTokens struct {
 	// proxy sends use it, never one a VM chooses: a VM could otherwise provoke invalid_grant
 	// and so the removal of the login.
 	ClientID string `json:"clientId,omitempty"`
+	// IDToken describes the account (Codex only).
+	IDToken string `json:"idToken,omitempty"`
 	// SubscriptionType is the plan of the account as Claude Code names it, empty if it has
 	// none or was not learned yet (PlanKnown). The proxy asks for it itself (learnPlan); a VM
 	// cannot set it.
@@ -138,6 +148,15 @@ type loginState struct {
 	mu     sync.Mutex
 	cached *LoginTokens
 	stamp  time.Time // modification time of the cached file
+	note   string    // shown with the state while logged in
+}
+
+// setNote sets what the status shows while logged in, e.g. a limitation of the account.
+func (c *loginState) setNote(note string) {
+	c.mu.Lock()
+	c.note = note
+	c.mu.Unlock()
+	c.reportState()
 }
 
 // forget drops the cached tokens: the next use reads the file.
@@ -179,7 +198,10 @@ func (c *loginState) reportState() {
 	case tokens == nil:
 		c.status.credential(c.name, CredentialNotLoggedIn, c.hint)
 	default:
-		c.status.credential(c.name, CredentialLoggedIn, "")
+		c.mu.Lock()
+		note := c.note
+		c.mu.Unlock()
+		c.status.credential(c.name, CredentialLoggedIn, note)
 	}
 }
 

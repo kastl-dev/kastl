@@ -93,9 +93,20 @@ func (m *mitmServer) handle(w http.ResponseWriter, req *http.Request, reverse *h
 	}
 	var requestMasks []mask
 	injected := false
+	upgradeStatus := http.StatusNotImplemented
 	for _, state := range m.proxy.credentials[sni] {
 		if !containsPlaceholder(req.Header, state.headers(), state.Placeholder) {
 			continue
+		}
+		login, ok := m.proxy.logins[state.Name]
+		if ok {
+			if !login.permits(req, sni) {
+				m.proxy.guestLog.Logf("credential %s: not used for %s %s%s", state.Name, req.Method, sni, req.URL.Path)
+				http.Error(w, fmt.Sprintf("kastl egress proxy: the login of credential %s is not used for this path.",
+					state.Name), http.StatusForbidden)
+				return
+			}
+			upgradeStatus = login.upgradeStatus()
 		}
 		secret, err := m.proxy.secret(state)
 		if err != nil {
@@ -140,7 +151,7 @@ func (m *mitmServer) handle(w http.ResponseWriter, req *http.Request, reverse *h
 	if injected && req.Header.Get("Upgrade") != "" {
 		// An upgraded connection (WebSocket) is a raw stream the proxy does not mask; the
 		// server could send the secret back through it.
-		http.Error(w, "kastl egress proxy: connection upgrades are not supported with credentials", http.StatusNotImplemented)
+		http.Error(w, "kastl egress proxy: connection upgrades are not supported with credentials", upgradeStatus)
 		return
 	}
 	if len(requestMasks) > 0 {
@@ -225,6 +236,15 @@ func (m *mitmServer) modifyResponse(resp *http.Response) error {
 		resp.Header.Del("Content-Encoding")
 	default:
 		return fmt.Errorf("answer in content encoding %q cannot be checked for secrets", encoding)
+	}
+	for _, state := range m.proxy.credentials[host] {
+		login, ok := m.proxy.logins[state.Name]
+		if ok {
+			err := login.answered(resp)
+			if err != nil {
+				return err
+			}
+		}
 	}
 	// A request only shaped like a token request (realmLikely) may be something else, e.g.
 	// git's info/refs: its answer is swapped only if it is JSON.

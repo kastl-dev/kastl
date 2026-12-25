@@ -80,6 +80,21 @@ func (c *claudeLogin) handle(w http.ResponseWriter, req *http.Request, host stri
 	return true
 }
 
+// permits allows every request to the credential's hosts.
+func (c *claudeLogin) permits(*http.Request, string) bool {
+	return true
+}
+
+// upgradeStatus is the general answer to upgrades: Claude Code uses none.
+func (c *claudeLogin) upgradeStatus() int {
+	return http.StatusNotImplemented
+}
+
+// answered needs nothing from answers: Claude Code refreshes an expired token itself.
+func (c *claudeLogin) answered(*http.Response) error {
+	return nil
+}
+
 // masks returns the real tokens to hide from responses.
 func (c *claudeLogin) masks() []mask {
 	tokens, err := c.tokens()

@@ -87,8 +87,7 @@ func (m *mitmServer) handle(w http.ResponseWriter, req *http.Request, reverse *h
 	}
 	for _, state := range m.proxy.credentials[sni] {
 		login, ok := m.proxy.logins[state.Name]
-		if ok && isTokenRequest(req) {
-			login.handleToken(w, req, sni)
+		if ok && login.handle(w, req, sni) {
 			return
 		}
 	}

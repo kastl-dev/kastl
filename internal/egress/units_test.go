@@ -571,7 +571,7 @@ func TestClaudeForwardEncoding(t *testing.T) {
 	t.Cleanup(server.Close)
 	client := server.Client()
 	client.Transport.(*http.Transport).DisableCompression = true // as the proxy's transport
-	login := &claudeLogin{name: "claude", client: client}
+	login := &claudeLogin{loginState: loginState{name: "claude", client: client}}
 	host := server.Listener.Addr().String()
 
 	tests := []struct {
@@ -618,7 +618,7 @@ func TestClaudeTokenAnswerFailsClosed(t *testing.T) {
 		TestRootCA: pki.rootPath,
 	})
 	store := TokenStore{Dir: proxy.spec.TokenDir}
-	stored := ClaudeTokens{
+	stored := LoginTokens{
 		AccessToken: "sk-ant-oat01-REAL1", RefreshToken: "sk-ant-ort01-REAL1",
 		ExpiresAt: time.Now().UnixMilli(), ClientID: "claude-code",
 	}

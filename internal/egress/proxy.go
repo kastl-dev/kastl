@@ -39,8 +39,8 @@ type Proxy struct {
 	resolver *net.Resolver
 	// credentials are the credentials by host (normalized).
 	credentials map[string][]*credentialState
-	// logins are the Claude adapters by credential name.
-	logins map[string]*claudeLogin
+	// logins are the adapters of login credentials by credential name.
+	logins map[string]loginAdapter
 	// byName are all credentials by name.
 	byName map[string]*credentialState
 
@@ -61,7 +61,7 @@ func NewProxy(spec Spec) (*Proxy, error) {
 		spec:        spec,
 		status:      newStatusRecorder(spec.StatusFile),
 		credentials: map[string][]*credentialState{},
-		logins:      map[string]*claudeLogin{},
+		logins:      map[string]loginAdapter{},
 		byName:      map[string]*credentialState{},
 		lastRefresh: map[string]time.Time{},
 		guestLog:    NewGuestLog(logf),
@@ -129,13 +129,9 @@ func NewProxy(spec Spec) (*Proxy, error) {
 		client := &http.Client{Transport: p.transport, Timeout: time.Minute}
 		for _, credential := range spec.Credentials {
 			if credential.Login {
-				login := &claudeLogin{name: credential.Name, store: TokenStore{Dir: spec.TokenDir}, client: client, status: p.status, log: p.guestLog}
-				login.askProfile = slices.ContainsFunc(credential.Hosts, func(host string) bool {
-					return normalizeHost(host) == claudeProfileHost
-				})
+				login := p.newLogin(credential, client)
 				p.logins[credential.Name] = login
-				login.reportState()
-				go login.learnMissingPlan()
+				login.start()
 				continue
 			}
 			p.status.credential(credential.Name, CredentialWaiting, "")
@@ -143,6 +139,18 @@ func NewProxy(spec Spec) (*Proxy, error) {
 		p.mitm = newMITMServer(p)
 	}
 	return p, nil
+}
+
+// newLogin returns the adapter of a login credential; client connects to its hosts.
+func (p *Proxy) newLogin(credential Credential, client *http.Client) loginAdapter {
+	login := &claudeLogin{loginState: loginState{
+		name: credential.Name, store: TokenStore{Dir: p.spec.TokenDir}, client: client, status: p.status, log: p.guestLog,
+		hint: "run claude in the VM and log in with /login",
+	}}
+	login.askProfile = slices.ContainsFunc(credential.Hosts, func(host string) bool {
+		return normalizeHost(host) == claudeProfileHost
+	})
+	return login
 }
 
 // ServeConnect handles the connections of the guest from ln (one per guest TCP connection)

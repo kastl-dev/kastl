@@ -124,7 +124,7 @@ func TestPrepareEgress(t *testing.T) {
 		assert.Contains(t, warn.String(), "env ANTHROPIC_API_KEY: Claude Code prefers it")
 
 		// A login on the host goes into the seed as placeholders.
-		require.NoError(t, egress.TokenStore{Dir: w.Roots.CredentialsDir()}.Save("claude", egress.ClaudeTokens{
+		require.NoError(t, egress.TokenStore{Dir: w.Roots.CredentialsDir()}.Save("claude", egress.LoginTokens{
 			AccessToken: "sk-ant-oat01-real", RefreshToken: "sk-ant-ort01-real", ExpiresAt: 99,
 		}))
 		setup, err = w.prepareEgress(ctx, false, &warn)

@@ -535,7 +535,7 @@ func TestProxyClaudeLogin(t *testing.T) {
 	})
 
 	t.Run("a rejected refresh token removes the login, a new login stores again", func(t *testing.T) {
-		require.NoError(t, store.Save("claude", ClaudeTokens{
+		require.NoError(t, store.Save("claude", LoginTokens{
 			AccessToken: "sk-ant-oat01-OLD", RefreshToken: "sk-ant-ort01-DEAD", ExpiresAt: time.Now().UnixMilli(), ClientID: "claude-code",
 		}))
 		status, answer := postJSON("https://platform.claude.test/v1/oauth/token", map[string]string{
@@ -587,7 +587,7 @@ func TestProxyClaudeRefreshSurvivesGuestDisconnect(t *testing.T) {
 		TestRootCA: pki.rootPath,
 	})
 	store := TokenStore{Dir: proxy.spec.TokenDir}
-	require.NoError(t, store.Save("claude", ClaudeTokens{
+	require.NoError(t, store.Save("claude", LoginTokens{
 		AccessToken: "sk-ant-oat01-REAL1", RefreshToken: "sk-ant-ort01-REAL1",
 		ExpiresAt: time.Now().UnixMilli(), ClientID: "claude-code",
 	}))
@@ -702,7 +702,7 @@ func TestProxyClaudePlan(t *testing.T) {
 
 	t.Run("at the start for a login without one", func(t *testing.T) {
 		store := TokenStore{Dir: t.TempDir()}
-		require.NoError(t, store.Save("claude", ClaudeTokens{
+		require.NoError(t, store.Save("claude", LoginTokens{
 			AccessToken: "sk-ant-oat01-OLD", ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
 		}))
 		start(t, store.Dir)
@@ -720,8 +720,8 @@ func TestProxyClaudePlan(t *testing.T) {
 		}()
 		proxy := start(t, "")
 		store := TokenStore{Dir: proxy.spec.TokenDir}
-		require.NoError(t, store.Save("claude", ClaudeTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1}))
-		require.NoError(t, proxy.logins["claude"].updatePlan())
+		require.NoError(t, store.Save("claude", LoginTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1}))
+		require.NoError(t, proxy.logins["claude"].(*claudeLogin).updatePlan())
 		planEventually(t, store, "max")
 	})
 
@@ -731,12 +731,12 @@ func TestProxyClaudePlan(t *testing.T) {
 		mu.Unlock()
 		proxy := start(t, "")
 		store := TokenStore{Dir: proxy.spec.TokenDir}
-		for _, before := range []ClaudeTokens{
+		for _, before := range []LoginTokens{
 			{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1},
 			{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1, SubscriptionType: "max", PlanKnown: true},
 		} {
 			require.NoError(t, store.Save("claude", before))
-			require.NoError(t, proxy.logins["claude"].updatePlan())
+			require.NoError(t, proxy.logins["claude"].(*claudeLogin).updatePlan())
 			login, err := store.SeedLogin("claude")
 			require.NoError(t, err)
 			assert.True(t, login.PlanKnown)
@@ -747,12 +747,12 @@ func TestProxyClaudePlan(t *testing.T) {
 	t.Run("a failure keeps the login and its plan", func(t *testing.T) {
 		proxy := start(t, "")
 		store := TokenStore{Dir: proxy.spec.TokenDir}
-		before := ClaudeTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1, SubscriptionType: "pro"}
+		before := LoginTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1, SubscriptionType: "pro"}
 		require.NoError(t, store.Save("claude", before))
 		mu.Lock()
 		profileStatus = http.StatusForbidden
 		mu.Unlock()
-		assert.ErrorContains(t, proxy.logins["claude"].updatePlan(), "403")
+		assert.ErrorContains(t, proxy.logins["claude"].(*claudeLogin).updatePlan(), "403")
 		after, err := store.Load("claude")
 		require.NoError(t, err)
 		assert.Equal(t, &before, after)
@@ -760,7 +760,7 @@ func TestProxyClaudePlan(t *testing.T) {
 
 	t.Run("no login", func(t *testing.T) {
 		proxy := start(t, "")
-		assert.NoError(t, proxy.logins["claude"].updatePlan())
+		assert.NoError(t, proxy.logins["claude"].(*claudeLogin).updatePlan())
 	})
 }
 

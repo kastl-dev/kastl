@@ -65,7 +65,8 @@ func TestIsDaemonCmdline(t *testing.T) {
 	}
 }
 
-// startFakeDaemon runs a process with the command line of the daemon reading specPath.
+// startFakeDaemon runs a process with the command line of the daemon reading specPath. It
+// returns once /proc shows the command line, which is empty for a moment after the start.
 func startFakeDaemon(t *testing.T, specPath string) (pid int, exited <-chan struct{}) {
 	t.Helper()
 	executable, err := os.Executable()
@@ -84,6 +85,11 @@ func startFakeDaemon(t *testing.T, specPath string) (pid int, exited <-chan stru
 		_ = cmd.Process.Kill() // May already be gone.
 		<-chExited
 	})
+	cmdlinePath := fmt.Sprintf("/proc/%d/cmdline", cmd.Process.Pid)
+	require.Eventually(t, func() bool {
+		cmdline, err := os.ReadFile(cmdlinePath)
+		return err == nil && isDaemonCmdline(cmdline, filepath.Dir(specPath))
+	}, 5*time.Second, time.Millisecond, "the command line of the fake daemon")
 	return cmd.Process.Pid, chExited
 }
 

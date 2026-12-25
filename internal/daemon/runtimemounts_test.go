@@ -332,10 +332,11 @@ func TestRuntimeMountEjectedByGuest(t *testing.T) {
 
 	// Guest root ejects the device: virtiofsd ends.
 	require.NoError(t, f.server("kastl-rt1").cmd.Process.Kill())
-	require.Eventually(t, func() bool { return len(f.r.list()) == 1 }, 2*time.Second, 10*time.Millisecond)
+	// The forwarding is closed last, after the list, the warning and the device.
+	require.Eventually(t, f.forwarders[0].IsClosed, 5*time.Second, 10*time.Millisecond)
+	require.Len(t, f.r.list(), 1)
 	assert.Equal(t, "b", f.r.list()[0].Name)
 	assert.Contains(t, f.devices.log(), "remove kastl-rt1", "the host removes the device itself")
-	assert.True(t, f.forwarders[0].IsClosed())
 	f.mx.Lock()
 	assert.Equal(t, "1 mount(s) of 'kastl mount' ended while the VM ran (removed in the VM or virtiofsd ended): a",
 		f.warnings[runtimeEndedWarningKey])

@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/kastl-dev/kastl/internal/config"
 )
 
 // maxTokenBody bounds token requests and responses, and other answers a login reads.
@@ -36,6 +38,9 @@ type loginAdapter interface {
 	handle(w http.ResponseWriter, req *http.Request, host string) bool
 	// permits reports whether the access token may be sent with req to host.
 	permits(req *http.Request, host string) bool
+	// setAccount makes the headers of a request with the access token name its account: the
+	// VM may still know the one of an earlier login.
+	setAccount(header http.Header)
 	// upgradeStatus is the answer to a connection upgrade (WebSocket) with the access token,
 	// which the proxy cannot mask and so refuses.
 	upgradeStatus() int
@@ -55,20 +60,31 @@ type LoginTokens struct {
 	// proxy sends use it, never one a VM chooses: a VM could otherwise provoke invalid_grant
 	// and so the removal of the login.
 	ClientID string `json:"clientId,omitempty"`
-	// IDToken describes the account (Codex only).
+	// IDToken describes the account (Codex only; may be missing, see codexIdentity).
 	IDToken string `json:"idToken,omitempty"`
 	// SubscriptionType is the plan of the account as Claude Code names it, empty if it has
 	// none or was not learned yet (PlanKnown). The proxy asks for it itself (learnPlan); a VM
 	// cannot set it.
 	SubscriptionType string `json:"subscriptionType,omitempty"`
-	// PlanKnown tells that the profile endpoint answered, also if it named no plan.
+	// PlanKnown tells that the profile endpoint named the plan, or an account without one.
 	PlanKnown bool `json:"planKnown,omitempty"`
 }
 
-// TokenStore keeps the logins of login credentials in a directory, one file per
-// credential name, locked across processes (all VMs share it).
+// TokenStore keeps the logins of one service's credentials in a directory, one file per
+// credential name, locked across processes (all VMs share it). See NewTokenStore.
 type TokenStore struct {
 	Dir string
+}
+
+// NewTokenStore returns the store for the logins of service below dir
+// (state.Roots.CredentialsDir). Each service has its own directory: the overrides of two VMs
+// may use the same credential name for different services, and the tokens of one must never
+// go to the other. Claude's is dir itself, where its logins have always been.
+func NewTokenStore(dir, service string) TokenStore {
+	if service == config.ServiceCodex {
+		return TokenStore{Dir: filepath.Join(dir, config.ServiceCodex)}
+	}
+	return TokenStore{Dir: dir}
 }
 
 // path returns the file of the credential name.
@@ -205,8 +221,20 @@ func (c *loginState) reportState() {
 	}
 }
 
+// checkWritable stores tokens, the stored login, once more. Called with the store locked
+// before a refresh: the refresh token may work only once, and if the new ones then could not be
+// stored (disk full), the login of all VMs would be lost.
+func (c *loginState) checkWritable(tokens *LoginTokens) error {
+	err := c.store.Save(c.name, *tokens)
+	if err != nil {
+		return fmt.Errorf("not refreshed, the new tokens could not be stored: %w", err)
+	}
+	return nil
+}
+
 // secret returns the real access token (for the placeholder in API requests).
 func (c *loginState) secret() (string, error) {
+	c.reportState() // Another VM or the user may have stored or removed the login.
 	tokens, err := c.tokens()
 	if err != nil {
 		return "", err

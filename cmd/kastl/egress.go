@@ -86,7 +86,7 @@ func (w *workspace) prepareEgress(ctx context.Context, interactive bool, warn io
 			setup.Env[serverEnv] = server // Not a secret: the server's URL, e.g. for tea.
 		}
 		if credential.Login() {
-			store := egress.TokenStore{Dir: spec.TokenDir}
+			store := egress.NewTokenStore(spec.TokenDir, credential.Service)
 			var err error
 			if credential.Service == config.ServiceCodex {
 				setup.Codex, err = store.SeedCodexLogin(credential.Name)

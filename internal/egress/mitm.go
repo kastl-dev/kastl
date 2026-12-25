@@ -123,6 +123,9 @@ func (m *mitmServer) handle(w http.ResponseWriter, req *http.Request, reverse *h
 			return
 		}
 		_, encoded := replaceInHeaders(req.Header, state.headers(), state.Placeholder, secret)
+		if login != nil {
+			login.setAccount(req.Header)
+		}
 		// The secret sent is masked in the answer even if the daemon replaces it meanwhile.
 		requestMasks = append(requestMasks, mask{secret: secret, placeholder: state.Placeholder})
 		requestMasks = append(requestMasks, encoded...)

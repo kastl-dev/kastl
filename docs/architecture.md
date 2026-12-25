@@ -281,14 +281,17 @@ repo status 15 s; 5 s at shutdown).
   placeholders, the real expiry and the plan (`seed.ClaudeLogin`); the agent writes
   `~/.claude/.credentials.json` unless it holds a login of the VM's own (warning), keeping other
   entries of the file, and its plan until the host learned it (`PlanKnown`: an account without a
-  plan then clears it). On a root disk whose agent predates the plan (`seed.ClaudePlanAgentLevel`)
+  plan then clears it, a subscription kastl does not know leaves it). On a root disk whose agent
+  predates the plan (`seed.ClaudePlanAgentLevel`)
   `start` only warns: claude works without it. The plan (`subscriptionType`)
   matters to tools on top of Claude Code: Zed's Claude agent takes a login without one for logged
   out. The proxy asks `api.anthropic.com/api/oauth/profile` for it itself (`learnPlan`: after a
   login or refresh, and at its start if it was not learned yet, which reaches the VMs with
   their next start), never taking it from a VM.
 - ChatGPT login of Codex (`service: codex`, `codex.go`; `login.go` holds what it shares with
-  Claude's: `loginAdapter`, token store, decoding): `POST auth.openai.com/oauth/token` works like
+  Claude's: `loginAdapter`, token store, decoding): the logins are in `credentials/codex/<name>.json`,
+  apart from Claude's, since VMs may use one credential name for different services
+  (`NewTokenStore`). `POST auth.openai.com/oauth/token` works like
   Claude's token endpoint, every other grant is refused (403), above all the exchange of the ID
   token for an API key. `/oauth/revoke` with a placeholder is answered locally, so `codex logout`
   in one VM does not end the login of all. Codex decodes its tokens (JWTs) without checking the
@@ -297,8 +300,15 @@ repo status 15 s; 5 s at shutdown).
   has no expiry and is always the same. Codex therefore does not refresh in time; the proxy does it
   before it uses a token with less than 5 min left or one the backend answered with 401 (at most
   once a minute, a VM can provoke it), under the lock of the store and with a request of its own.
-  A refresh token OpenAI calls expired, reused or invalid (`isDeadCodexLogin`) removes the login;
-  after other failures a valid token stays in use.
+  A refresh token OpenAI calls expired, reused or invalid (`isDeadCodexLogin`) removes the login,
+  another refusal only lets a new login replace it once its access token is dead (`replaceable`);
+  after other failures a valid token stays in use, and without one `kastl status` names the error.
+  A `codex login` refreshes a stored login that is due first, so it replaces a dead one and never
+  reports success with one that does not work. Before a refresh (Claude's as well) the proxy
+  checks that the store can be written (`checkWritable`): the refresh token may work only once.
+  With the token the proxy sets the account
+  headers from the stored login (`setAccount`): a running VM may still know the account of an
+  earlier one, which the backend would reject.
   chatgpt.com serves the whole ChatGPT account, so the access token goes only to
   `/backend-api/codex/…` and single `/backend-api/wham/…` paths (`codexPathAllowed`; 403 otherwise,
   also for paths a server might normalize). WebSockets are refused with 426, on which Codex changes

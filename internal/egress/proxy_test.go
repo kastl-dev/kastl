@@ -744,6 +744,31 @@ func TestProxyClaudePlan(t *testing.T) {
 		}
 	})
 
+	t.Run("a plan kastl does not know", func(t *testing.T) {
+		mu.Lock()
+		organizationType = "claude_new"
+		mu.Unlock()
+		proxy := start(t, "")
+		store := TokenStore{Dir: proxy.spec.TokenDir}
+		login := proxy.logins["claude"].(*claudeLogin)
+		before := LoginTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1, SubscriptionType: "max", PlanKnown: true}
+		require.NoError(t, store.Save("claude", before))
+		require.NoError(t, login.updatePlan())
+		seeded, err := store.SeedLogin("claude")
+		require.NoError(t, err)
+		assert.False(t, seeded.PlanKnown, "the VM keeps the plan its Claude Code wrote")
+		assert.Empty(t, seeded.SubscriptionType)
+
+		mu.Lock()
+		organizationType = ""
+		mu.Unlock()
+		require.NoError(t, store.Save("claude", before))
+		assert.ErrorContains(t, login.updatePlan(), "no organization type")
+		after, err := store.Load("claude")
+		require.NoError(t, err)
+		assert.Equal(t, &before, after)
+	})
+
 	t.Run("a failure keeps the login and its plan", func(t *testing.T) {
 		proxy := start(t, "")
 		store := TokenStore{Dir: proxy.spec.TokenDir}
@@ -766,11 +791,15 @@ func TestProxyClaudePlan(t *testing.T) {
 
 func TestClaudePlan(t *testing.T) {
 	for organizationType, want := range map[string]string{
-		"claude_pro": "pro", "claude_max": "max", "claude_team": "team", "claude_enterprise": "enterprise",
-		"": "", "api": "", "claude_\x1b[31m": "",
+		"claude_pro": "pro", "claude_max": "max", "claude_team": "team", "claude_enterprise": "enterprise", "api": "",
 	} {
-		assert.Equal(t, want, claudePlan(organizationType), organizationType)
+		plan, known := claudePlan(organizationType)
+		assert.Equal(t, want, plan, organizationType)
+		assert.True(t, known, organizationType)
 	}
+	plan, known := claudePlan("claude_\x1b[31m")
+	assert.Empty(t, plan)
+	assert.False(t, known)
 }
 
 // queryDNS sends a DNS query through the proxy's DNS socket.

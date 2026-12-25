@@ -47,6 +47,11 @@ const (
 	codexTokenPath   = "/oauth/token"
 	codexRevokePath  = "/oauth/revoke"
 	codexCheckPath   = "/backend-api/wham/accounts/check"
+
+	// codexAccountHeader and codexFedrampHeader name the account of a request's token.
+	codexAccountHeader = "ChatGPT-Account-ID"
+	codexFedrampHeader = "X-OpenAI-Fedramp"
+
 	// codexClientID is Codex's public OAuth client, for logins stored without theirs.
 	codexClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
 
@@ -60,8 +65,12 @@ const (
 	codexDefaultLifetime = time.Hour
 )
 
-// errCodexNotLoggedIn is returned when no login is stored (any more).
-var errCodexNotLoggedIn = errors.New("not logged in: run codex login in the VM")
+var (
+	// errCodexNotLoggedIn is returned when no login is stored (any more).
+	errCodexNotLoggedIn = errors.New("not logged in: run codex login in the VM")
+	// errCodexPaused is returned for an expired token while the next refresh has to wait.
+	errCodexPaused = errors.New("the last refresh of the login failed, waiting before the next one")
+)
 
 // codexLogin is the adapter of a Codex credential in the proxy.
 type codexLogin struct {
@@ -69,7 +78,17 @@ type codexLogin struct {
 
 	// Guarded by loginState.mu:
 	rejected string    // access token the backend answered with 401
+	refused  string    // refresh token the token endpoint refused without calling it dead
 	pause    time.Time // no refresh because of a 401 or after a failure before this
+}
+
+// codexIdentity returns the token that describes the account of tokens: the ID token, or the
+// access token, which names the account as well, if the login has none.
+func codexIdentity(tokens *LoginTokens) string {
+	if tokens.IDToken != "" {
+		return tokens.IDToken
+	}
+	return tokens.AccessToken
 }
 
 // SeedCodexLogin returns the Codex login for the seed of a new VM (placeholders), or nil if
@@ -79,9 +98,9 @@ func (s TokenStore) SeedCodexLogin(name string) (*seed.CodexLogin, error) {
 	if err != nil || tokens == nil {
 		return nil, err
 	}
-	account, _ := codexAccount(tokens.IDToken)["chatgpt_account_id"].(string)
+	account, _ := codexAccount(codexIdentity(tokens))["chatgpt_account_id"].(string)
 	return &seed.CodexLogin{
-		IDToken:      codexIDPlaceholder(tokens.IDToken),
+		IDToken:      codexIDPlaceholder(codexIdentity(tokens)),
 		AccessToken:  CodexAccessPlaceholder,
 		RefreshToken: CodexRefreshPlaceholder,
 		AccountID:    account,
@@ -159,6 +178,27 @@ func (c *codexLogin) permits(req *http.Request, host string) bool {
 	return host == codexBackendHost && codexPathAllowed(req.Method, req.URL)
 }
 
+// setAccount names the account of the stored login. A running VM keeps the account it learned
+// at its start or login, but the stored login may have been replaced since: the backend rejects
+// a token sent with another account. If the login names no account the request stays as it is.
+func (c *codexLogin) setAccount(header http.Header) {
+	tokens, err := c.tokens()
+	if err != nil || tokens == nil {
+		return // Gone since the token was read; the backend checks the request.
+	}
+	claims := codexAccount(codexIdentity(tokens))
+	account, _ := claims["chatgpt_account_id"].(string)
+	if account == "" {
+		return
+	}
+	header.Set(codexAccountHeader, account)
+	header.Del(codexFedrampHeader)
+	fedramp, _ := claims["chatgpt_account_is_fedramp"].(bool)
+	if fedramp {
+		header.Set(codexFedrampHeader, "true")
+	}
+}
+
 // upgradeStatus makes Codex use HTTPS instead of WebSockets at once. It retries after any
 // other status.
 func (c *codexLogin) upgradeStatus() int {
@@ -179,20 +219,22 @@ func codexMasks(tokens *LoginTokens) []mask {
 	return []mask{
 		{secret: tokens.AccessToken, placeholder: CodexAccessPlaceholder},
 		{secret: tokens.RefreshToken, placeholder: CodexRefreshPlaceholder},
-		{secret: tokens.IDToken, placeholder: codexIDPlaceholder(tokens.IDToken)},
+		{secret: tokens.IDToken, placeholder: codexIDPlaceholder(codexIdentity(tokens))},
 	}
 }
 
 // secret returns the access token, refreshed if it is due.
 func (c *codexLogin) secret() (string, error) {
 	tokens, err := c.tokens()
+	if err == nil && tokens == nil {
+		err = errCodexNotLoggedIn
+	}
 	if err != nil {
+		c.reportUse(err)
 		return "", err
 	}
-	if tokens == nil {
-		return "", errCodexNotLoggedIn
-	}
 	if !c.due(tokens) {
+		c.reportUse(nil)
 		return tokens.AccessToken, nil
 	}
 	tokens, err = c.refresh()
@@ -210,16 +252,57 @@ func (c *codexLogin) due(tokens *LoginTokens) bool {
 	return c.rejected == tokens.AccessToken || time.Until(time.UnixMilli(tokens.ExpiresAt)) <= codexRefreshMargin
 }
 
+// isRejected reports whether the backend answered the access token with 401.
+func (c *codexLogin) isRejected(tokens *LoginTokens) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.rejected == tokens.AccessToken
+}
+
+// replaceable reports whether a new login may take the place of the stored one: there is none,
+// or neither its access token nor its refresh token works. Both are the answers of OpenAI to
+// the proxy, a VM cannot provoke them for a login that works.
+func (c *codexLogin) replaceable() bool {
+	tokens, err := c.tokens()
+	if err != nil || tokens == nil {
+		return err == nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.refused == tokens.RefreshToken &&
+		(c.rejected == tokens.AccessToken || time.Now().UnixMilli() >= tokens.ExpiresAt)
+}
+
+// reportUse shows in the status whether the stored login could be used (err nil). Another VM
+// or the user may have stored, refreshed or removed it since the last use.
+func (c *codexLogin) reportUse(err error) {
+	switch {
+	case err == nil, errors.Is(err, errCodexNotLoggedIn):
+		c.reportState()
+	case errors.Is(err, errCodexPaused):
+		// The status shows the failure before the pause, which tells more.
+	default:
+		c.status.credential(c.name, CredentialFailed, err.Error())
+	}
+}
+
 // refresh refreshes the stored login if it is due and returns it. All VMs share the login and
-// the refresh token changes with every refresh, so it runs under the lock of the store. The
-// request is the proxy's own: nothing in it comes from a VM, which so cannot provoke the
-// removal of a login. After a failure a token that is still valid stays in use.
+// the refresh token changes with every refresh, so it runs under the lock of the store.
 func (c *codexLogin) refresh() (*LoginTokens, error) {
 	unlock, err := c.store.Lock(c.name)
 	if err != nil {
 		return nil, err
 	}
 	defer unlock()
+	tokens, err := c.refreshLocked()
+	c.reportUse(err)
+	return tokens, err
+}
+
+// refreshLocked does the work of refresh, with the store locked. The request is the proxy's
+// own: nothing in it comes from a VM, which so cannot provoke the removal of a login. After a
+// failure a token that is still valid stays in use.
+func (c *codexLogin) refreshLocked() (*LoginTokens, error) {
 	c.forget() // Read the file under the lock: another VM may just have refreshed.
 	tokens, err := c.tokens()
 	if err != nil {
@@ -242,7 +325,7 @@ func (c *codexLogin) refresh() (*LoginTokens, error) {
 		if valid {
 			return tokens, nil
 		}
-		return nil, errors.New("the last refresh of the login failed, waiting before the next one")
+		return nil, errCodexPaused
 	}
 
 	clientID := tokens.ClientID
@@ -255,13 +338,22 @@ func (c *codexLogin) refresh() (*LoginTokens, error) {
 	if err != nil {
 		return nil, fmt.Errorf("encode refresh: %w", err)
 	}
-	// Not bound to a guest's request: a lost answer would leave a dead refresh token in the
-	// store. The client's timeout bounds the call.
-	status, _, answer, err := c.post(context.Background(), "application/json", "kastl", body)
+	var status int
+	var answer []byte
+	err = c.checkWritable(tokens)
+	if err == nil {
+		// Not bound to a guest's request: a lost answer would leave a dead refresh token in
+		// the store. The client's timeout bounds the call.
+		status, _, answer, err = c.post(context.Background(), "application/json", "kastl", body)
+	}
 	switch {
 	case err != nil:
 	case status == http.StatusOK:
-		return c.storeTokens(answer, tokens, tokens.ClientID)
+		var refreshed *LoginTokens
+		refreshed, err = c.storeTokens(answer, tokens, tokens.ClientID)
+		if err == nil {
+			return refreshed, nil
+		}
 	case isDeadCodexLogin(status, answer):
 		// Revoked or expired: forget the login, so the next codex login in a VM stores a new
 		// one.
@@ -274,7 +366,17 @@ func (c *codexLogin) refresh() (*LoginTokens, error) {
 		return nil, errCodexNotLoggedIn
 	default:
 		err = fmt.Errorf("token endpoint answered %d", status)
+		if status == http.StatusUnauthorized || status == http.StatusBadRequest {
+			c.mu.Lock()
+			c.refused = tokens.RefreshToken
+			c.mu.Unlock()
+		}
 	}
+	// Again from now on: the attempt may have taken as long as the pause (timeout), and the
+	// requests that waited for the lock would each make another one.
+	c.mu.Lock()
+	c.pause = time.Now().Add(codexRefreshPause)
+	c.mu.Unlock()
 	if valid {
 		c.log.Logf("credential %s: refresh: %v", c.name, err)
 		return tokens, nil
@@ -283,7 +385,8 @@ func (c *codexLogin) refresh() (*LoginTokens, error) {
 }
 
 // isDeadCodexLogin reports whether the answer to a refresh says that the refresh token does
-// not work any more. The code is in error, error.code or code.
+// not work any more. The code is in error, error.code or code. Other refusals may come from
+// something in between and only allow a new login to replace the stored one (replaceable).
 func isDeadCodexLogin(status int, answer []byte) bool {
 	if status != http.StatusUnauthorized && status != http.StatusBadRequest {
 		return false
@@ -336,7 +439,8 @@ func (c *codexLogin) post(ctx context.Context, contentType, userAgent string, bo
 
 // storeTokens stores the tokens of a successful token answer for clientID. previous is the
 // login that was refreshed (nil after a code exchange); what the answer leaves out is kept
-// from it. An answer without all tokens is an error, it must not reach the VM.
+// from it. An answer without all tokens is an error, it must not reach the VM. Only a refreshed
+// login may lack the ID token (codexIdentity).
 func (c *codexLogin) storeTokens(answer []byte, previous *LoginTokens, clientID string) (*LoginTokens, error) {
 	var parsed struct {
 		tokenResponse
@@ -357,7 +461,7 @@ func (c *codexLogin) storeTokens(answer []byte, previous *LoginTokens, clientID 
 			tokens.IDToken = previous.IDToken
 		}
 	}
-	if tokens.AccessToken == "" || tokens.RefreshToken == "" || tokens.IDToken == "" {
+	if tokens.AccessToken == "" || tokens.RefreshToken == "" || (tokens.IDToken == "" && previous == nil) {
 		return nil, errors.New("the token answer has not all tokens")
 	}
 	lifetime := codexDefaultLifetime
@@ -438,7 +542,8 @@ func (c *codexLogin) handleRefresh(w http.ResponseWriter) {
 
 // handleExchange answers a code exchange of 'codex login' (or the refresh of a login the VM
 // had itself). While a login is stored the VM gets that one: a VM must not swap the account
-// under the others. Otherwise the new login is stored.
+// under the others. It is refreshed first if it is due: if it turns out not to work any more
+// (replaceable), the new login takes its place. Without a stored login the new one is stored.
 func (c *codexLogin) handleExchange(w http.ResponseWriter, req *http.Request, request *tokenRequest) {
 	unlock, err := c.store.Lock(c.name)
 	if err != nil {
@@ -446,14 +551,19 @@ func (c *codexLogin) handleExchange(w http.ResponseWriter, req *http.Request, re
 		return
 	}
 	defer unlock()
-	c.forget()
-	tokens, err := c.tokens()
-	if err != nil {
-		hostError(w, c.log, http.StatusInternalServerError, c.name, err)
-		return
+	tokens, err := c.refreshLocked()
+	c.reportUse(err)
+	if err == nil && c.isRejected(tokens) {
+		err = errors.New("the stored login is rejected and could not be refreshed yet, try again in a minute")
 	}
-	if tokens != nil {
+	switch {
+	case c.replaceable():
+	case err == nil:
 		answerCodexLogin(w, tokens)
+		return
+	default:
+		// Not answered with the stored login: 'codex login' would report a success that is none.
+		hostError(w, c.log, http.StatusBadGateway, c.name, err)
 		return
 	}
 
@@ -479,7 +589,12 @@ func (c *codexLogin) handleExchange(w http.ResponseWriter, req *http.Request, re
 		_, _ = w.Write(answer) // The guest may have gone; nothing to do then.
 		return
 	}
-	tokens, err = c.storeTokens(answer, nil, request.get("client_id"))
+	var previous *LoginTokens
+	if request.get("grant_type") == "refresh_token" {
+		// A refresh may leave out what did not change.
+		previous = &LoginTokens{RefreshToken: request.get("refresh_token")}
+	}
+	tokens, err = c.storeTokens(answer, previous, request.get("client_id"))
 	if err != nil {
 		hostError(w, c.log, http.StatusBadGateway, c.name, err)
 		return
@@ -490,7 +605,7 @@ func (c *codexLogin) handleExchange(w http.ResponseWriter, req *http.Request, re
 // answerCodexLogin answers a token request with the placeholders of tokens.
 func answerCodexLogin(w http.ResponseWriter, tokens *LoginTokens) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id_token":      codexIDPlaceholder(tokens.IDToken),
+		"id_token":      codexIDPlaceholder(codexIdentity(tokens)),
 		"access_token":  CodexAccessPlaceholder,
 		"refresh_token": CodexRefreshPlaceholder,
 		"token_type":    "Bearer",
@@ -530,7 +645,7 @@ func (c *codexLogin) answered(resp *http.Response) error {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(data), resp.Body), resp.Body}
-	account, _ := codexAccount(tokens.IDToken)["chatgpt_account_id"].(string)
+	account, _ := codexAccount(codexIdentity(tokens))["chatgpt_account_id"].(string)
 	host := codexOtherBackend(data, account)
 	note := ""
 	if host != "" {

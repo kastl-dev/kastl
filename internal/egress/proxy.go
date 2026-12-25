@@ -128,7 +128,12 @@ func NewProxy(spec Spec) (*Proxy, error) {
 		if err != nil {
 			return nil, err
 		}
-		client := &http.Client{Transport: p.transport, Timeout: time.Minute}
+		client := &http.Client{
+			Transport: p.transport, Timeout: time.Minute,
+			// A redirect would take the real tokens (Go repeats the body after a 307 or 308) to
+			// a host that is not the credential's.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
 		for _, credential := range spec.Credentials {
 			if credential.Login {
 				login := p.newLogin(credential, client)
@@ -145,14 +150,15 @@ func NewProxy(spec Spec) (*Proxy, error) {
 
 // newLogin returns the adapter of a login credential; client connects to its hosts.
 func (p *Proxy) newLogin(credential Credential, client *http.Client) loginAdapter {
+	store := NewTokenStore(p.spec.TokenDir, credential.Service)
 	if credential.Service == config.ServiceCodex {
 		return &codexLogin{loginState: loginState{
-			name: credential.Name, store: TokenStore{Dir: p.spec.TokenDir}, client: client, status: p.status, log: p.guestLog,
+			name: credential.Name, store: store, client: client, status: p.status, log: p.guestLog,
 			hint: "run codex login in the VM",
 		}}
 	}
 	login := &claudeLogin{loginState: loginState{
-		name: credential.Name, store: TokenStore{Dir: p.spec.TokenDir}, client: client, status: p.status, log: p.guestLog,
+		name: credential.Name, store: store, client: client, status: p.status, log: p.guestLog,
 		hint: "run claude in the VM and log in with /login",
 	}}
 	login.askProfile = slices.ContainsFunc(credential.Hosts, func(host string) bool {

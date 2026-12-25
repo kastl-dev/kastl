@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +42,10 @@ type codexUpstream struct {
 	origin   string        // backend of the workspace
 	reject   string        // access token the backend answers with 401
 	requests []string      // "<path> <body or Authorization>"
+	account  []string      // account headers of the last request to the backend
+	delay    time.Duration // of the token endpoint
+	dead     string        // refresh token the token endpoint calls reused
+	location string        // redirect of the token endpoint, with status
 }
 
 func (u *codexUpstream) access(n int) string {
@@ -55,7 +61,15 @@ func (u *codexUpstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != codexTokenPath {
 			return
 		}
+		time.Sleep(u.delay)
+		if u.dead != "" && strings.Contains(string(body), u.dead) {
+			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": map[string]string{"code": "refresh_token_reused"}})
+			return
+		}
 		if u.status != 0 {
+			if u.location != "" {
+				w.Header().Set("Location", u.location)
+			}
 			w.WriteHeader(u.status)
 			_, _ = io.WriteString(w, u.answer)
 			return
@@ -71,6 +85,7 @@ func (u *codexUpstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	auth := req.Header.Get("Authorization")
 	u.requests = append(u.requests, req.URL.Path+" "+auth)
+	u.account = append(req.Header.Values(codexAccountHeader), req.Header.Values(codexFedrampHeader)...)
 	if u.reject != "" && strings.Contains(auth, u.reject) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -127,7 +142,7 @@ func newCodexTest(t *testing.T) *codexTest {
 	login, ok := proxy.logins["codex"].(*codexLogin)
 	require.True(t, ok)
 	return &codexTest{
-		codexUpstream: upstream, proxy: proxy, login: login, store: TokenStore{Dir: proxy.spec.TokenDir},
+		codexUpstream: upstream, proxy: proxy, login: login, store: NewTokenStore(proxy.spec.TokenDir, config.ServiceCodex),
 		client: proxy.guestClient(t, forgedDst+":443", proxy.guestRoots(t, pki)),
 	}
 }
@@ -295,12 +310,32 @@ func TestCodexRefreshFailure(t *testing.T) {
 	assert.ErrorContains(t, err, "answered 503")
 	assert.NotNil(t, c.stored(t))
 
+	// The status names the reason, until the login works again.
+	credential := func() CredentialStatus { return c.proxy.status.snapshot().Credentials[0] }
+	assert.Equal(t, CredentialFailed, credential().State)
+	assert.Contains(t, credential().Detail, "answered 503")
+	_, err = c.login.secret()
+	assert.ErrorIs(t, err, errCodexPaused)
+	assert.Contains(t, credential().Detail, "answered 503")
+	status, _ := c.post(t, codexTokenPath, "application/json", `{"grant_type":"authorization_code","code":"new"}`)
+	assert.Equal(t, http.StatusBadGateway, status, "no success of codex login with a login that does not work")
+	c.expire(t, time.Hour) // Another VM refreshed it.
+	_, err = c.login.secret()
+	require.NoError(t, err)
+	assert.Equal(t, CredentialLoggedIn, credential().State)
+	c.expire(t, -time.Minute)
+
 	// Answers that say nothing about the token, or without tokens, keep the login too.
 	c.login.pause = time.Time{}
 	c.set(func() { c.status, c.answer = http.StatusOK, `{"access_token":""` })
 	_, err = c.login.secret()
 	assert.ErrorContains(t, err, "decode token answer")
 	assert.NotNil(t, c.stored(t))
+	c.login.pause = time.Time{}
+	c.expire(t, time.Minute)
+	secret, err := c.login.secret()
+	require.NoError(t, err, "a valid token stays in use")
+	assert.Equal(t, before.AccessToken, secret)
 
 	// The refresh token is dead: the login is removed, a new one can be stored.
 	c.login.pause = time.Time{}
@@ -313,6 +348,76 @@ func TestCodexRefreshFailure(t *testing.T) {
 	assert.Equal(t, CredentialNotLoggedIn, c.proxy.status.snapshot().Credentials[0].State)
 	c.set(func() { c.status = 0 })
 	assert.Equal(t, "rt_REAL2", c.logIn(t).RefreshToken)
+}
+
+// TestCodexRefreshSlowFailure checks that the pause counts from the end of a failed refresh.
+func TestCodexRefreshSlowFailure(t *testing.T) {
+	c := newCodexTest(t)
+	c.logIn(t)
+	c.expire(t, time.Minute)
+	c.set(func() { c.status, c.delay = http.StatusServiceUnavailable, 300*time.Millisecond })
+	_, err := c.login.secret()
+	require.NoError(t, err)
+	c.login.mu.Lock()
+	defer c.login.mu.Unlock()
+	assert.Greater(t, time.Until(c.login.pause), codexRefreshPause-200*time.Millisecond)
+}
+
+// TestCodexLoginReplacesDeadOne checks that 'codex login' works at once when the stored login
+// is dead and nobody noticed yet.
+func TestCodexLoginReplacesDeadOne(t *testing.T) {
+	c := newCodexTest(t)
+	c.logIn(t)
+	c.expire(t, -time.Minute)
+	c.set(func() { c.dead = "rt_REAL1" })
+	assert.Equal(t, "rt_REAL2", c.logIn(t).RefreshToken)
+	assert.Equal(t, CredentialLoggedIn, c.proxy.status.snapshot().Credentials[0].State)
+}
+
+// TestCodexLoginReplacesRefusedOne checks that a refusal kastl does not know keeps the login,
+// but does not keep 'codex login' from replacing it.
+func TestCodexLoginReplacesRefusedOne(t *testing.T) {
+	c := newCodexTest(t)
+	c.logIn(t)
+	c.set(func() { c.status, c.answer = http.StatusUnauthorized, "blocked" })
+	exchange := func() int {
+		status, _ := c.post(t, codexTokenPath, "application/json", `{"grant_type":"authorization_code","code":"new","client_id":"app_test"}`)
+		return status
+	}
+
+	// A login that still works is not replaced.
+	c.expire(t, time.Minute)
+	assert.Equal(t, http.StatusOK, exchange())
+	assert.Equal(t, "rt_REAL1", c.stored(t).RefreshToken)
+
+	// Expired: kept until a new login succeeds, also during the pause.
+	c.expire(t, -time.Minute)
+	assert.Equal(t, http.StatusUnauthorized, exchange())
+	assert.Equal(t, "rt_REAL1", c.stored(t).RefreshToken)
+	c.set(func() { c.status = 0 })
+	assert.Equal(t, http.StatusOK, exchange())
+	assert.Equal(t, "rt_REAL2", c.stored(t).RefreshToken)
+	assert.Equal(t, CredentialLoggedIn, c.proxy.status.snapshot().Credentials[0].State)
+}
+
+// TestCodexOwnLoginRefreshed checks the first refresh of a login the VM had before the
+// credential: OpenAI may leave out the tokens that did not change.
+func TestCodexOwnLoginRefreshed(t *testing.T) {
+	c := newCodexTest(t)
+	access := testJWT(t, map[string]any{codexAuthClaim: map[string]any{"chatgpt_account_id": "acct-own"}})
+	c.set(func() { c.status, c.answer = http.StatusOK, `{"access_token":"`+access+`"}` })
+	status, body := c.post(t, codexTokenPath, "application/json", `{"grant_type":"refresh_token","refresh_token":"rt_own","client_id":"app_test"}`)
+	require.Equal(t, http.StatusOK, status)
+	assert.NotContains(t, body, access)
+	tokens := c.stored(t)
+	assert.Equal(t, "rt_own", tokens.RefreshToken)
+	assert.Equal(t, access, tokens.AccessToken)
+	seeded, err := c.store.SeedCodexLogin("codex")
+	require.NoError(t, err)
+	assert.Equal(t, "acct-own", seeded.AccountID, "from the access token")
+	status, _ = c.models(t, "/backend-api/codex/models")
+	assert.Equal(t, http.StatusOK, status)
+	c.set(func() { assert.Equal(t, []string{"acct-own"}, c.account) })
 }
 
 func TestCodexRejectedToken(t *testing.T) {
@@ -337,6 +442,114 @@ func TestCodexRejectedToken(t *testing.T) {
 		_, _ = c.post(t, codexTokenPath, "application/json", codexOwnRefresh)
 	}
 	assert.Equal(t, 2, c.tokenRequests())
+
+	// codex login does not report success with the rejected login.
+	status, _ = c.post(t, codexTokenPath, "application/json", `{"grant_type":"authorization_code","code":"new"}`)
+	assert.Equal(t, http.StatusBadGateway, status)
+	assert.Equal(t, second, c.stored(t))
+}
+
+// TestCodexStatusFollowsStore checks the status after changes from outside this proxy.
+func TestCodexStatusFollowsStore(t *testing.T) {
+	c := newCodexTest(t)
+	state := func() string { return c.proxy.status.snapshot().Credentials[0].State }
+	tokens := *c.logIn(t)
+	require.NoError(t, c.store.Remove("codex"))
+	status, _ := c.models(t, "/backend-api/codex/models")
+	assert.Equal(t, http.StatusServiceUnavailable, status)
+	assert.Equal(t, CredentialNotLoggedIn, state())
+
+	require.NoError(t, c.store.Save("codex", tokens))
+	status, _ = c.models(t, "/backend-api/codex/models")
+	assert.Equal(t, http.StatusOK, status)
+	assert.Equal(t, CredentialLoggedIn, state())
+}
+
+// TestCodexStoreNotWritable checks that a refresh token is not used up if the new one could
+// not be stored.
+func TestCodexStoreNotWritable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes to read-only directories")
+	}
+	c := newCodexTest(t)
+	before := c.logIn(t)
+	c.expire(t, time.Minute)
+	require.NoError(t, os.Chmod(c.store.Dir, 0o500))
+	t.Cleanup(func() { _ = os.Chmod(c.store.Dir, 0o700) }) // For the removal of the directory.
+	secret, err := c.login.secret()
+	require.NoError(t, err)
+	assert.Equal(t, before.AccessToken, secret)
+	assert.Equal(t, 1, c.tokenRequests(), "only the login")
+
+	require.NoError(t, os.Chmod(c.store.Dir, 0o700))
+	c.login.pause = time.Time{}
+	_, err = c.login.secret()
+	require.NoError(t, err)
+	assert.Equal(t, "rt_REAL2", c.stored(t).RefreshToken)
+}
+
+// TestCodexTokenRedirect checks that the refresh token does not follow a redirect.
+func TestCodexTokenRedirect(t *testing.T) {
+	c := newCodexTest(t)
+	c.logIn(t)
+	c.expire(t, -time.Minute)
+	c.set(func() { c.status, c.location = http.StatusTemporaryRedirect, "https://"+codexBackendHost+"/stolen" })
+	_, err := c.login.secret()
+	assert.ErrorContains(t, err, "answered 307")
+	c.set(func() { assert.NotContains(t, strings.Join(c.requests, "\n"), "/stolen") })
+	assert.NotNil(t, c.stored(t))
+}
+
+// TestCodexAccountHeader checks that a VM started with another account keeps working.
+func TestCodexAccountHeader(t *testing.T) {
+	c := newCodexTest(t)
+	tokens := c.logIn(t)
+	send := func(authorization string) []string {
+		header := http.Header{"Authorization": {authorization}}
+		header.Set(codexAccountHeader, "acct-old")
+		header.Set(codexFedrampHeader, "old")
+		status, _, _ := get(t, c.client, "https://"+codexBackendHost+"/backend-api/codex/models", header)
+		require.Equal(t, http.StatusOK, status)
+		var account []string
+		c.set(func() { account = c.account })
+		return account
+	}
+	assert.Equal(t, []string{"acct-1"}, send("Bearer "+CodexAccessPlaceholder))
+	assert.Equal(t, []string{"acct-old", "old"}, send("Bearer own"), "a token of the VM's own")
+
+	accounts := []struct {
+		claims map[string]any
+		want   []string
+	}{
+		{map[string]any{"chatgpt_account_id": "acct-2", "chatgpt_account_is_fedramp": true}, []string{"acct-2", "true"}},
+		{map[string]any{}, []string{"acct-old", "old"}},
+	}
+	for _, tt := range accounts {
+		tokens.IDToken = testJWT(t, map[string]any{codexAuthClaim: tt.claims})
+		require.NoError(t, c.store.Save("codex", *tokens))
+		c.login.forget()
+		assert.Equal(t, tt.want, send("Bearer "+CodexAccessPlaceholder))
+	}
+}
+
+// TestTokenStorePerService checks that credentials of the same name do not share a login.
+func TestTokenStorePerService(t *testing.T) {
+	dir := t.TempDir()
+	claude, codex := NewTokenStore(dir, config.ServiceClaude), NewTokenStore(dir, config.ServiceCodex)
+	require.NoError(t, claude.Save("ai", LoginTokens{AccessToken: "claude"}))
+	tokens, err := codex.Load("ai")
+	require.NoError(t, err)
+	assert.Nil(t, tokens)
+
+	unlock, err := codex.Lock("ai")
+	require.NoError(t, err)
+	require.NoError(t, codex.Save("ai", LoginTokens{AccessToken: "codex"}))
+	require.NoError(t, codex.Remove("ai"))
+	unlock()
+	tokens, err = claude.Load("ai")
+	require.NoError(t, err)
+	assert.Equal(t, "claude", tokens.AccessToken)
+	assert.FileExists(t, filepath.Join(dir, "ai.json"), "where Claude logins have always been")
 }
 
 func TestCodexExchangeFailure(t *testing.T) {

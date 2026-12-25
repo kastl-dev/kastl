@@ -403,7 +403,8 @@ cannot be forwarded, copy the `http://127.0.0.1:1455/…` address the browser fa
 
 As with Claude, the login stays on the host, shared by all your VMs with this credential; the VM
 gets placeholder tokens and the name of your plan. To switch accounts, delete
-`~/.local/share/kastl/credentials/codex.json` on the host and log in again. `codex logout` in a VM
+`~/.local/share/kastl/credentials/codex/codex.json` on the host and log in again; other running VMs
+then use the new account too, but show its plan only after a `kastl restart`. `codex logout` in a VM
 does not end the login of the others.
 
 Codex reaches its models and your usage limits, not the rest of your ChatGPT account: its plugins

@@ -245,11 +245,15 @@ func TestPrepareEgressCodexLogin(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	w := egressWorkspace(t, egressConfig(t, "", "credentials:\n  claude:\n    service: claude\n  codex:\n    service: codex\n"))
 	require.NoError(t, w.Paths.Ensure())
+	// Another VM's credential of the same name, but for Claude: its login is not this one's.
+	require.NoError(t, egress.NewTokenStore(w.Roots.CredentialsDir(), config.ServiceClaude).Save("codex", egress.LoginTokens{
+		AccessToken: "REAL", RefreshToken: "REAL",
+	}))
 	setup, err := w.prepareEgress(t.Context(), false, io.Discard)
 	require.NoError(t, err)
 	assert.Nil(t, setup.Codex, "not logged in yet")
 
-	require.NoError(t, egress.TokenStore{Dir: w.Roots.CredentialsDir()}.Save("codex", egress.LoginTokens{
+	require.NoError(t, egress.NewTokenStore(w.Roots.CredentialsDir(), config.ServiceCodex).Save("codex", egress.LoginTokens{
 		AccessToken: "REAL", RefreshToken: "REAL", IDToken: "REAL",
 	}))
 	setup, err = w.prepareEgress(t.Context(), false, io.Discard)

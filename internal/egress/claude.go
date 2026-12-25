@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,6 +86,9 @@ func (c *claudeLogin) permits(*http.Request, string) bool {
 	return true
 }
 
+// setAccount changes nothing: Claude Code sends no account with its token.
+func (c *claudeLogin) setAccount(http.Header) {}
+
 // upgradeStatus is the general answer to upgrades: Claude Code uses none.
 func (c *claudeLogin) upgradeStatus() int {
 	return http.StatusNotImplemented
@@ -162,6 +166,11 @@ func (c *claudeLogin) handleToken(w http.ResponseWriter, req *http.Request, host
 		answerStoredLogin(w, tokens)
 		return
 	case ownRefresh:
+		err = c.checkWritable(tokens)
+		if err != nil {
+			hostError(w, c.log, http.StatusInternalServerError, c.name, err)
+			return
+		}
 		request.fields = ownRefreshFields(request, tokens)
 	case tokens != nil:
 		// A login is stored: the VM uses it. Storing the exchange of the VM's /login instead
@@ -297,6 +306,7 @@ func (c *claudeLogin) forward(ctx context.Context, host string, header http.Head
 	return resp.StatusCode, header, answer, nil
 }
 
+// storeAnswer stores the tokens of a successful token answer and returns the answer with
 // placeholders instead of the tokens, recording clientID (the client of the exchange). An
 // answer without access token passes unchanged. One that cannot be decoded is refused, like
 // a registry's (swapRealmAnswer): it may hold tokens that could not be kept on the host.
@@ -384,7 +394,7 @@ func (c *claudeLogin) updatePlan() error {
 	if err != nil || asked == nil {
 		return err
 	}
-	plan, err := c.fetchPlan(asked.AccessToken)
+	plan, known, err := c.fetchPlan(asked.AccessToken)
 	if err != nil {
 		return err
 	}
@@ -401,10 +411,10 @@ func (c *claudeLogin) updatePlan() error {
 	if tokens == nil || tokens.AccessToken != asked.AccessToken {
 		return nil // Removed or replaced meanwhile: whoever did asks again.
 	}
-	if tokens.PlanKnown && tokens.SubscriptionType == plan {
+	if tokens.PlanKnown == known && tokens.SubscriptionType == plan {
 		return nil
 	}
-	tokens.SubscriptionType, tokens.PlanKnown = plan, true
+	tokens.SubscriptionType, tokens.PlanKnown = plan, known
 	err = c.store.Save(c.name, *tokens)
 	if err != nil {
 		return err
@@ -413,28 +423,27 @@ func (c *claudeLogin) updatePlan() error {
 	return nil
 }
 
-// fetchPlan returns the plan of the account of accessToken, empty for one Claude Code has no
-// name for.
-func (c *claudeLogin) fetchPlan(accessToken string) (string, error) {
+// fetchPlan returns the plan of the account of accessToken like claudePlan.
+func (c *claudeLogin) fetchPlan(accessToken string) (plan string, known bool, err error) {
 	req, err := http.NewRequest(http.MethodGet, "https://"+claudeProfileHost+claudeProfilePath, nil)
 	if err != nil {
-		return "", fmt.Errorf("create request: %w", err)
+		return "", false, fmt.Errorf("create request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 	resp, err := c.client.Do(req)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	defer func() {
 		_ = resp.Body.Close() // Read as far as needed.
 	}()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("profile endpoint answered %s", resp.Status)
+		return "", false, fmt.Errorf("profile endpoint answered %s", resp.Status)
 	}
 	answer, err := readAnswer(resp)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	var profile struct {
 		Organization struct {
@@ -443,24 +452,29 @@ func (c *claudeLogin) fetchPlan(accessToken string) (string, error) {
 	}
 	err = json.Unmarshal(answer, &profile)
 	if err != nil {
-		return "", fmt.Errorf("decode profile: %w", err)
+		return "", false, fmt.Errorf("decode profile: %w", err)
 	}
-	return claudePlan(profile.Organization.Type), nil
+	if profile.Organization.Type == "" {
+		return "", false, errors.New("the profile names no organization type")
+	}
+	plan, known = claudePlan(profile.Organization.Type)
+	return plan, known, nil
 }
 
 // claudePlan returns Claude Code's name (subscriptionType) of an organization type of the
-// profile, or "" for types without a subscription and unknown ones.
-func claudePlan(organizationType string) string {
+// profile, "" for types without a subscription. A subscription kastl does not know (newer
+// than this kastl) is not known: the VMs then keep the plan their Claude Code wrote.
+func claudePlan(organizationType string) (plan string, known bool) {
 	switch organizationType {
 	case "claude_pro":
-		return "pro"
+		return "pro", true
 	case "claude_max":
-		return "max"
+		return "max", true
 	case "claude_team":
-		return "team"
+		return "team", true
 	case "claude_enterprise":
-		return "enterprise"
+		return "enterprise", true
 	default:
-		return ""
+		return "", !strings.HasPrefix(organizationType, "claude_")
 	}
 }

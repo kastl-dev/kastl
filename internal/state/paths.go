@@ -290,8 +290,8 @@ func (p Paths) RecordSetupDone(pid int) error {
 	return nil
 }
 
-// CredentialsDir returns the directory of the logins of login credentials (Claude),
-// shared by all VMs: $XDG_DATA_HOME/kastl/credentials.
+// CredentialsDir returns the directory of the logins of login credentials (Claude, Codex;
+// egress.NewTokenStore), shared by all VMs: $XDG_DATA_HOME/kastl/credentials.
 func (r Roots) CredentialsDir() string {
 	return filepath.Join(filepath.Dir(r.Data), "credentials")
 }

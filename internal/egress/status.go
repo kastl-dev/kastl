@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/kastl-dev/kastl/internal/termsafe"
 )
 
 // Status is what the proxy reports about itself in Spec.StatusFile (shown by kastl status).
@@ -244,13 +246,16 @@ func NewGuestLog(write func(format string, args ...any)) *GuestLog {
 	return &GuestLog{write: write}
 }
 
-// Logf logs a guest-triggered line, or counts it once the burst is used up.
+// Logf logs a guest-triggered line, or counts it once the burst is used up. The line may
+// quote the guest (paths, host names): control characters are made visible, so it can neither
+// forge further lines nor reach the terminal that shows the log.
 func (g *GuestLog) Logf(format string, args ...any) {
+	line := termsafe.Line(fmt.Sprintf(format, args...))
 	g.mu.Lock()
 	if g.logged < guestLogBurst {
 		g.logged++
 		g.mu.Unlock()
-		g.write(format, args...)
+		g.write("%s", line)
 		return
 	}
 	g.suppressed++
@@ -263,7 +268,7 @@ func (g *GuestLog) Logf(format string, args ...any) {
 	g.suppressed = 0
 	g.lastSummary = now
 	g.mu.Unlock()
-	g.write("%d more guest-triggered messages suppressed (latest: %s)", suppressed, fmt.Sprintf(format, args...))
+	g.write("%d more guest-triggered messages suppressed (latest: %s)", suppressed, line)
 }
 
 // Write logs the lines of the HTTP server's log (TLS handshake errors of the guest …).

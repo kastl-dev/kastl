@@ -367,6 +367,21 @@ func TestSecretStart(t *testing.T) {
 	}
 }
 
+func TestGuestLogControlCharacters(t *testing.T) {
+	var lines []string
+	log := NewGuestLog(func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) })
+	for range guestLogBurst + 1 {
+		log.Logf("not used for %s", "/x\negress proxy: forged\x1b]52;c;eA==\x07 100%d")
+	}
+	require.Len(t, lines, guestLogBurst+1, "with the summary")
+	for _, line := range lines {
+		assert.NotContains(t, line, "\n")
+		assert.NotContains(t, line, "\x1b")
+		assert.NotContains(t, line, "\x07")
+		assert.Contains(t, line, "100%d")
+	}
+}
+
 func TestGuestLog(t *testing.T) {
 	var lines []string
 	log := NewGuestLog(func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) })

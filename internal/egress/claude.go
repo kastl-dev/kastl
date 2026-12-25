@@ -43,7 +43,11 @@ const (
 	// claudeRefreshMargin is how long the stored access token must still be valid to answer
 	// a refresh without asking upstream (another VM refreshed meanwhile).
 	claudeRefreshMargin = 5 * time.Minute
-	// maxTokenBody bounds token requests and responses.
+	// claudeProfileHost and claudeProfilePath are the endpoint that describes the account of
+	// an access token.
+	claudeProfileHost = "api.anthropic.com"
+	claudeProfilePath = "/api/oauth/profile"
+	// maxTokenBody bounds token requests and responses, and the profile.
 	maxTokenBody = 1 << 20
 )
 
@@ -58,6 +62,9 @@ type ClaudeTokens struct {
 	// proxy sends use it, never one a VM chooses: a VM could otherwise provoke invalid_grant
 	// and so the removal of the login.
 	ClientID string `json:"clientId,omitempty"`
+	// SubscriptionType is the plan of the account as Claude Code names it, empty if unknown.
+	// The proxy asks for it itself (learnPlan); a VM cannot set it.
+	SubscriptionType string `json:"subscriptionType,omitempty"`
 }
 
 // TokenStore keeps the logins of login credentials in a directory, one file per
@@ -137,10 +144,11 @@ func (s TokenStore) SeedLogin(name string) (*seed.ClaudeLogin, error) {
 		return nil, err
 	}
 	return &seed.ClaudeLogin{
-		AccessToken:  ClaudeAccessPlaceholder,
-		RefreshToken: ClaudeRefreshPlaceholder,
-		ExpiresAt:    tokens.ExpiresAt,
-		Scopes:       tokens.Scopes,
+		AccessToken:      ClaudeAccessPlaceholder,
+		RefreshToken:     ClaudeRefreshPlaceholder,
+		ExpiresAt:        tokens.ExpiresAt,
+		Scopes:           tokens.Scopes,
+		SubscriptionType: tokens.SubscriptionType,
 	}, nil
 }
 
@@ -151,6 +159,9 @@ type claudeLogin struct {
 	client *http.Client // upstream, through the proxy's resolver and filter
 	status *statusRecorder
 	log    *GuestLog // guest-triggered failures (token requests)
+	// askProfile allows learnPlan: claudeProfileHost is one of the credential's hosts, the
+	// only ones that get its tokens.
+	askProfile bool
 
 	mu     sync.Mutex
 	cached *ClaudeTokens
@@ -364,6 +375,7 @@ func (c *claudeLogin) handleToken(w http.ResponseWriter, req *http.Request, host
 			hostError(w, c.log, http.StatusBadGateway, c.name, err)
 			return
 		}
+		go c.learnPlan() // Also after a refresh: the plan may have changed.
 	case ownRefresh && tokens.ClientID != "" && isInvalidGrant(answer):
 		// The stored refresh token is dead (revoked, expired): forget the login, so the next
 		// /login in a VM can store a new one. Only when the request was the proxy's own
@@ -518,6 +530,7 @@ func (c *claudeLogin) storeAnswer(answer []byte, clientID string) ([]byte, error
 		if len(tokens.Scopes) == 0 {
 			tokens.Scopes = previous.Scopes
 		}
+		tokens.SubscriptionType = previous.SubscriptionType // Until learnPlan asked again.
 	}
 	err = c.store.Save(c.name, tokens)
 	if err != nil {
@@ -537,6 +550,113 @@ func (c *claudeLogin) storeAnswer(answer []byte, clientID string) ([]byte, error
 		return nil, fmt.Errorf("encode token answer: %w", err)
 	}
 	return out, nil
+}
+
+// learnMissingPlan asks for the plan of a stored login that has none recorded (stored by an
+// older kastl, or the question failed). An expired access token is left to the next refresh.
+func (c *claudeLogin) learnMissingPlan() {
+	tokens, err := c.tokens()
+	if err != nil || tokens == nil || tokens.SubscriptionType != "" || time.Now().UnixMilli() >= tokens.ExpiresAt {
+		return // An unreadable store is reported by reportState.
+	}
+	c.learnPlan()
+}
+
+// learnPlan asks the profile endpoint for the plan of the stored login and records it, for
+// the credentials file of the VMs (seed.ClaudeLogin). The proxy asks itself instead of
+// reading the answers to the VM's requests, so a VM has no say in it. A failure is only
+// logged: the login works without the plan.
+func (c *claudeLogin) learnPlan() {
+	if !c.askProfile {
+		return
+	}
+	err := c.updatePlan()
+	if err != nil {
+		c.log.Logf("credential %s: plan of the account: %v", c.name, err)
+	}
+}
+
+// updatePlan does the work of learnPlan. The store is locked only to save: other VMs do not
+// wait for the endpoint.
+func (c *claudeLogin) updatePlan() error {
+	asked, err := c.store.Load(c.name)
+	if err != nil || asked == nil {
+		return err
+	}
+	plan, err := c.fetchPlan(asked.AccessToken)
+	if err != nil {
+		return err
+	}
+
+	unlock, err := c.store.Lock(c.name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	tokens, err := c.store.Load(c.name)
+	if err != nil {
+		return err
+	}
+	if tokens == nil || tokens.AccessToken != asked.AccessToken || tokens.SubscriptionType == plan {
+		return nil // Removed or replaced meanwhile (whoever did asks again), or nothing new.
+	}
+	tokens.SubscriptionType = plan
+	err = c.store.Save(c.name, *tokens)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	c.cached = nil
+	c.mu.Unlock()
+	return nil
+}
+
+// fetchPlan returns the plan of the account of accessToken, empty for one Claude Code has no
+// name for.
+func (c *claudeLogin) fetchPlan(accessToken string) (string, error) {
+	req, err := http.NewRequest(http.MethodGet, "https://"+claudeProfileHost+claudeProfilePath, nil)
+	if err != nil {
+		return "", fmt.Errorf("create request: %w", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+accessToken)
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = resp.Body.Close() // Read as far as needed.
+	}()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("profile endpoint answered %s", resp.Status)
+	}
+	var profile struct {
+		Organization struct {
+			Type string `json:"organization_type"`
+		} `json:"organization"`
+	}
+	err = json.NewDecoder(io.LimitReader(resp.Body, maxTokenBody)).Decode(&profile)
+	if err != nil {
+		return "", fmt.Errorf("decode profile: %w", err)
+	}
+	return claudePlan(profile.Organization.Type), nil
+}
+
+// claudePlan returns Claude Code's name (subscriptionType) of an organization type of the
+// profile, or "" for types without a subscription and unknown ones.
+func claudePlan(organizationType string) string {
+	switch organizationType {
+	case "claude_pro":
+		return "pro"
+	case "claude_max":
+		return "max"
+	case "claude_team":
+		return "team"
+	case "claude_enterprise":
+		return "enterprise"
+	default:
+		return ""
+	}
 }
 
 // writeJSON answers with value as JSON.

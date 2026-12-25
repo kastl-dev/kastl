@@ -27,6 +27,8 @@ const (
 	claudeCredentialsFile = ".claude/.credentials.json"
 	// claudePlaceholderMarker identifies a credentials file kastl wrote.
 	claudePlaceholderMarker = "kastl-placeholder"
+	// claudeLoginKey is the entry of the login in the credentials file.
+	claudeLoginKey = "claudeAiOauth"
 )
 
 // caBundles returns the system CA bundles of common distributions, the first existing one is
@@ -177,21 +179,22 @@ func removeMarked(data string) (string, bool) {
 	}
 }
 
-// claudeCredentials is the file format of Claude Code's login.
-type claudeCredentials struct {
-	ClaudeAiOauth claudeOAuth `json:"claudeAiOauth"`
-}
-
+// claudeOAuth is Claude Code's login in its credentials file (claudeLoginKey).
 type claudeOAuth struct {
 	AccessToken  string   `json:"accessToken"`
 	RefreshToken string   `json:"refreshToken"`
 	ExpiresAt    int64    `json:"expiresAt"`
 	Scopes       []string `json:"scopes"`
+	// SubscriptionType is the plan. Claude Code works without it, but reports none then, and
+	// tools on top of it (the Claude agent of editors) take that for logged out.
+	SubscriptionType string `json:"subscriptionType,omitempty"`
 }
 
 // setupClaudeLogin writes Claude Code's login with the placeholders of the host's login,
-// unless the user's file holds a login of its own. It returns warnings. The agent runs as
-// root in a home the user controls: every step goes through descriptors and never follows
+// unless the user's file holds a login of its own. Other entries of the file stay, and so
+// does the plan while the host does not know it; the rest of the old login goes (its account
+// IDs would be wrong after the host switched accounts). It returns warnings. The agent runs
+// as root in a home the user controls: every step goes through descriptors and never follows
 // a symlink (a ~/.claude pointing to /etc must not get root to write there).
 func setupClaudeLogin(user *guestUser, login *seed.ClaudeLogin) []string {
 	if login == nil {
@@ -210,12 +213,24 @@ func setupClaudeLogin(user *guestUser, login *seed.ClaudeLogin) []string {
 		return []string{fmt.Sprintf("~/%s holds a Claude login of the VM itself: remove it to use the login "+
 			"kept on the host (the token then never enters the VM)", claudeCredentialsFile)}
 	}
-	data, err := json.Marshal(claudeCredentials{ClaudeAiOauth: claudeOAuth{
-		AccessToken:  login.AccessToken,
-		RefreshToken: login.RefreshToken,
-		ExpiresAt:    login.ExpiresAt,
-		Scopes:       login.Scopes,
-	}})
+	if err != nil {
+		existing = nil // Missing, or not a file to keep anything of (a symlink).
+	}
+	entries, plan := parseClaudeCredentials(existing)
+	if login.SubscriptionType != "" {
+		plan = login.SubscriptionType
+	}
+	entries[claudeLoginKey], err = json.Marshal(claudeOAuth{
+		AccessToken:      login.AccessToken,
+		RefreshToken:     login.RefreshToken,
+		ExpiresAt:        login.ExpiresAt,
+		Scopes:           login.Scopes,
+		SubscriptionType: plan,
+	})
+	if err != nil {
+		return []string{fmt.Sprintf("Claude login: %v", err)}
+	}
+	data, err := json.Marshal(entries)
 	if err != nil {
 		return []string{fmt.Sprintf("Claude login: %v", err)}
 	}
@@ -224,6 +239,22 @@ func setupClaudeLogin(user *guestUser, login *seed.ClaudeLogin) []string {
 		return []string{fmt.Sprintf("Claude login: write ~/%s: %v", claudeCredentialsFile, err)}
 	}
 	return nil
+}
+
+// parseClaudeCredentials returns the entries of a credentials file and the plan of its
+// login. The entries are never nil; a file that cannot be parsed has none.
+func parseClaudeCredentials(data []byte) (map[string]json.RawMessage, string) {
+	var entries map[string]json.RawMessage
+	err := json.Unmarshal(data, &entries)
+	if err != nil || entries == nil {
+		return map[string]json.RawMessage{}, ""
+	}
+	var login claudeOAuth
+	err = json.Unmarshal(entries[claudeLoginKey], &login)
+	if err != nil {
+		return entries, ""
+	}
+	return entries, login.SubscriptionType
 }
 
 // openUserDir opens (creating each missing directory 0700) the directory path (relative,

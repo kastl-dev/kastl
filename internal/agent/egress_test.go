@@ -99,9 +99,10 @@ func TestSetupClaudeLogin(t *testing.T) {
 	assert.Empty(t, setupClaudeLogin(user, login))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
-	var parsed claudeCredentials
+	var parsed map[string]claudeOAuth
 	require.NoError(t, json.Unmarshal(data, &parsed))
-	assert.Equal(t, claudeOAuth{AccessToken: login.AccessToken, RefreshToken: login.RefreshToken, ExpiresAt: 42, Scopes: login.Scopes}, parsed.ClaudeAiOauth)
+	assert.Equal(t, claudeOAuth{AccessToken: login.AccessToken, RefreshToken: login.RefreshToken, ExpiresAt: 42, Scopes: login.Scopes}, parsed[claudeLoginKey])
+	assert.NotContains(t, string(data), "subscriptionType", "not known")
 	info, err := os.Stat(path)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0o600), info.Mode().Perm())
@@ -127,6 +128,51 @@ func TestSetupClaudeLogin(t *testing.T) {
 	data, err = os.ReadFile(target)
 	require.NoError(t, err)
 	assert.Equal(t, "other", string(data))
+}
+
+func TestSetupClaudeLoginPlan(t *testing.T) {
+	const tokens = `"accessToken":"sk-ant-oat01-kastl-placeholder","refreshToken":"sk-ant-ort01-kastl-placeholder","expiresAt":42,"scopes":["user:inference"]`
+	tests := []struct {
+		name     string
+		existing string
+		plan     string
+		want     string
+	}{
+		{"plan of the host", "", "team", `{"claudeAiOauth":{` + tokens + `,"subscriptionType":"team"}}`},
+		{"plan of the file while the host knows none",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","expiresAt":1,"subscriptionType":"max"}}`, "",
+			`{"claudeAiOauth":{` + tokens + `,"subscriptionType":"max"}}`},
+		{"the host's plan wins, account IDs go",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","subscriptionType":"pro","accountUuid":"old"}}`, "team",
+			`{"claudeAiOauth":{` + tokens + `,"subscriptionType":"team"}}`},
+		{"other entries stay",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder"},"mcpOAuth":{"server":{"n":1}}}`, "",
+			`{"claudeAiOauth":{` + tokens + `},"mcpOAuth":{"server":{"n":1}}}`},
+		{"login of another type", `{"claudeAiOauth":"kastl-placeholder"}`, "", `{"claudeAiOauth":{` + tokens + `}}`},
+		{"not JSON", `kastl-placeholder {`, "", `{"claudeAiOauth":{` + tokens + `}}`},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			home := t.TempDir()
+			user := &guestUser{Name: "dev", UID: os.Getuid(), GID: os.Getgid(), Home: home}
+			path := filepath.Join(home, claudeCredentialsFile)
+			require.NoError(t, os.Mkdir(filepath.Dir(path), 0o700))
+			if test.existing != "" {
+				require.NoError(t, os.WriteFile(path, []byte(test.existing), 0o600))
+			}
+			assert.Empty(t, setupClaudeLogin(user, &seed.ClaudeLogin{
+				AccessToken: "sk-ant-oat01-kastl-placeholder", RefreshToken: "sk-ant-ort01-kastl-placeholder",
+				ExpiresAt: 42, Scopes: []string{"user:inference"}, SubscriptionType: test.plan,
+			}))
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.JSONEq(t, test.want, string(data))
+		})
+	}
+
+	entries, plan := parseClaudeCredentials([]byte("null"))
+	assert.NotNil(t, entries)
+	assert.Empty(t, plan)
 }
 
 func TestSetupClaudeLoginRefusesSymlinkedDirectory(t *testing.T) {

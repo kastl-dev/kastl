@@ -165,6 +165,9 @@ type ClaudeLogin struct {
 	ExpiresAt int64 `json:"expiresAt"`
 	// Scopes are the OAuth scopes of the login.
 	Scopes []string `json:"scopes"`
+	// SubscriptionType is the plan of the account as Claude Code names it (pro, max, team,
+	// enterprise), empty while the host does not know it.
+	SubscriptionType string `json:"subscriptionType,omitempty"`
 }
 
 // MaxTZifSize bounds a zoneinfo file passed in the seed; real ones are a few KiB.

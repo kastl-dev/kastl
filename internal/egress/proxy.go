@@ -130,8 +130,12 @@ func NewProxy(spec Spec) (*Proxy, error) {
 		for _, credential := range spec.Credentials {
 			if credential.Login {
 				login := &claudeLogin{name: credential.Name, store: TokenStore{Dir: spec.TokenDir}, client: client, status: p.status, log: p.guestLog}
+				login.askProfile = slices.ContainsFunc(credential.Hosts, func(host string) bool {
+					return normalizeHost(host) == claudeProfileHost
+				})
 				p.logins[credential.Name] = login
 				login.reportState()
+				go login.learnMissingPlan()
 				continue
 			}
 			p.status.credential(credential.Name, CredentialWaiting, "")

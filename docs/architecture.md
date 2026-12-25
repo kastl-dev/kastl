@@ -278,8 +278,13 @@ repo status 15 s; 5 s at shutdown).
   cannot swap the account under the other VMs; without one, a successful exchange is stored and
   returned with the placeholders `sk-ant-oat01-kastl-placeholder` /
   `sk-ant-ort01-kastl-placeholder`. API requests get the stored access token. The seed carries the
-  placeholders and the real expiry (`seed.ClaudeLogin`); the agent writes
-  `~/.claude/.credentials.json` unless it holds a login of the VM's own (warning).
+  placeholders, the real expiry and the plan (`seed.ClaudeLogin`); the agent writes
+  `~/.claude/.credentials.json` unless it holds a login of the VM's own (warning), keeping other
+  entries of the file, and its plan while the host knows none. The plan (`subscriptionType`)
+  matters to tools on top of Claude Code: Zed's Claude agent takes a login without one for logged
+  out. The proxy asks `api.anthropic.com/api/oauth/profile` for it itself (`learnPlan`: after a
+  login or refresh, and at its start if the stored login has none, which reaches the VMs with
+  their next start), never taking it from a VM.
 - Host ports (`network.hostPorts`, override only, every network mode): the agent listens on
   127.0.2.1:<port> (`/etc/hosts`: `host.kastl.internal`) and connects over vsock port 1002 with
   `PORT <n>`; the daemon (`<vsock socket>_1002`) accepts only listed ports that are neither this VM's

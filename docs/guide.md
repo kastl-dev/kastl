@@ -346,7 +346,7 @@ credentials:
 
 Then `kastl restart`, run `claude` in `kastl shell` and log in once with `/login`: open the printed URL on the
 host and paste the code back. The login stays on the host (`~/.local/share/kastl/credentials/`),
-shared by all your VMs that have this credential. The VM only gets placeholder tokens, and kastl's
+shared by all your VMs that have this credential. The VM only gets placeholder tokens and the name of your plan, and kastl's
 [egress proxy](#credentials) puts the real token into Claude's requests on the way out. A VM, even
 one taken over completely, can use the login only through the proxy while it runs; it can never
 read or copy it. Without the credential, the login is kept in `~/.claude` on the data disk of the

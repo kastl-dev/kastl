@@ -625,6 +625,111 @@ func TestProxyClaudeRefreshSurvivesGuestDisconnect(t *testing.T) {
 	}, 5*time.Second, 20*time.Millisecond, "the new tokens are stored although the guest is gone")
 }
 
+// The proxy learns the plan of a login from the profile endpoint: after a login, after a
+// refresh, and at its start for a login stored without one.
+func TestProxyClaudePlan(t *testing.T) {
+	pki := newTestPKI(t)
+	var mu sync.Mutex
+	organizationType := "claude_team"
+	profileStatus := http.StatusOK
+	var profileAuth []string
+	upstream := pki.startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if req.URL.Path == claudeProfilePath {
+			profileAuth = append(profileAuth, req.Header.Get("Authorization"))
+			writeJSON(w, profileStatus, map[string]any{"organization": map[string]string{"organization_type": organizationType}})
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"access_token": "sk-ant-oat01-REAL", "refresh_token": "sk-ant-ort01-REAL", "expires_in": 3600,
+		})
+	}), claudeProfileHost)
+	start := func(t *testing.T, tokenDir string) *testProxy {
+		return startProxy(t, Spec{
+			Credentials: []Credential{{
+				Name: "claude", Service: "claude", Hosts: []string{claudeProfileHost},
+				Placeholder: ClaudeAccessPlaceholder, Login: true,
+			}},
+			TokenDir:   tokenDir,
+			TestHosts:  map[string][]netip.AddrPort{claudeProfileHost: {upstream}},
+			TestRootCA: pki.rootPath,
+		})
+	}
+	planEventually := func(t *testing.T, store TokenStore, want string) {
+		t.Helper()
+		require.Eventually(t, func() bool {
+			login, err := store.SeedLogin("claude")
+			return err == nil && login != nil && login.SubscriptionType == want
+		}, 5*time.Second, 10*time.Millisecond)
+	}
+	tokenRequest := func(t *testing.T, proxy *testProxy, body string) {
+		t.Helper()
+		client := proxy.guestClient(t, forgedDst+":443", proxy.guestRoots(t, pki))
+		resp, err := client.Post("https://"+claudeProfileHost+claudeTokenPath, "application/json", strings.NewReader(body))
+		require.NoError(t, err)
+		_ = resp.Body.Close()
+		require.Equal(t, http.StatusOK, resp.StatusCode)
+	}
+
+	t.Run("after a login and a refresh", func(t *testing.T) {
+		proxy := start(t, "")
+		store := TokenStore{Dir: proxy.spec.TokenDir}
+		tokenRequest(t, proxy, `{"grant_type":"authorization_code","code":"abc","client_id":"claude-code"}`)
+		planEventually(t, store, "team")
+		mu.Lock()
+		assert.Contains(t, profileAuth, "Bearer sk-ant-oat01-REAL")
+		organizationType = "claude_max"
+		mu.Unlock()
+
+		tokens, err := store.Load("claude")
+		require.NoError(t, err)
+		assert.Equal(t, "sk-ant-ort01-REAL", tokens.RefreshToken)
+		assert.Equal(t, "claude-code", tokens.ClientID)
+		tokens.ExpiresAt = time.Now().UnixMilli() // Due: the refresh goes upstream.
+		require.NoError(t, store.Save("claude", *tokens))
+		tokenRequest(t, proxy, `{"grant_type":"refresh_token","refresh_token":"`+ClaudeRefreshPlaceholder+`"}`)
+		planEventually(t, store, "max")
+	})
+
+	t.Run("at the start for a login without one", func(t *testing.T) {
+		store := TokenStore{Dir: t.TempDir()}
+		require.NoError(t, store.Save("claude", ClaudeTokens{
+			AccessToken: "sk-ant-oat01-OLD", ExpiresAt: time.Now().Add(time.Hour).UnixMilli(),
+		}))
+		start(t, store.Dir)
+		planEventually(t, store, "max")
+	})
+
+	t.Run("a failure keeps the login and its plan", func(t *testing.T) {
+		proxy := start(t, "")
+		store := TokenStore{Dir: proxy.spec.TokenDir}
+		before := ClaudeTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1, SubscriptionType: "pro"}
+		require.NoError(t, store.Save("claude", before))
+		mu.Lock()
+		profileStatus = http.StatusForbidden
+		mu.Unlock()
+		assert.ErrorContains(t, proxy.logins["claude"].updatePlan(), "403")
+		after, err := store.Load("claude")
+		require.NoError(t, err)
+		assert.Equal(t, &before, after)
+	})
+
+	t.Run("no login", func(t *testing.T) {
+		proxy := start(t, "")
+		assert.NoError(t, proxy.logins["claude"].updatePlan())
+	})
+}
+
+func TestClaudePlan(t *testing.T) {
+	for organizationType, want := range map[string]string{
+		"claude_pro": "pro", "claude_max": "max", "claude_team": "team", "claude_enterprise": "enterprise",
+		"": "", "api": "", "claude_\x1b[31m": "",
+	} {
+		assert.Equal(t, want, claudePlan(organizationType), organizationType)
+	}
+}
+
 // queryDNS sends a DNS query through the proxy's DNS socket.
 func queryDNS(t *testing.T, proxy *testProxy, name string, qtype dnsmessage.Type) dnsmessage.Message {
 	t.Helper()

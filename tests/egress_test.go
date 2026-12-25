@@ -35,11 +35,13 @@ import (
 // Names of the fake upstream servers. The egress proxy resolves them to the servers on the
 // host (egress.TestHostsEnv); the guest only ever sees what the proxy lets through.
 const (
-	allowedHost  = "api.allowed.test"
-	plainHost    = "plain.allowed.test"
-	blockedHost  = "blocked.test"
-	credHost     = "api.cred.test"
-	claudeHost   = "platform.claude.test"
+	allowedHost = "api.allowed.test"
+	plainHost   = "plain.allowed.test"
+	blockedHost = "blocked.test"
+	credHost    = "api.cred.test"
+	claudeHost  = "platform.claude.test"
+	// profileHost is real: the proxy asks it for the plan of a Claude login.
+	profileHost  = "api.anthropic.com"
 	registryHost = "registry.e2e.test"
 	// credSecret is the secret of the custom credential, in a file on the host.
 	credSecret = "s3cr3t-from-the-host"
@@ -58,7 +60,7 @@ func (u *upstream) lastAuth(host string) string {
 }
 
 // ServeHTTP answers with the request's Authorization and host and acts as the Claude token
-// endpoint.
+// and profile endpoints.
 func (u *upstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	host, _, _ := strings.Cut(req.Host, ":")
 	u.mu.Lock()
@@ -70,6 +72,11 @@ func (u *upstream) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			"access_token": "sk-ant-oat01-REAL-E2E", "refresh_token": "sk-ant-ort01-REAL-E2E",
 			"expires_in": 3600, "scope": "user:inference", "token_type": "Bearer",
 		})
+		return
+	}
+	if host == profileHost && req.URL.Path == "/api/oauth/profile" {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprint(w, `{"organization":{"organization_type":"claude_team"}}`)
 		return
 	}
 	_, _ = fmt.Fprintf(w, "host=%s auth=%s echo=%s\n", host, req.Header.Get("Authorization"), req.URL.Query().Get("echo"))
@@ -90,7 +97,7 @@ func TestVMEgress(t *testing.T) {
 	}
 	root, rootPath := testRootCA(t)
 	server := &upstream{auth: map[string]string{}}
-	tlsAddr := startTLSServer(t, hostIP, root, server, allowedHost, blockedHost, credHost, claudeHost)
+	tlsAddr := startTLSServer(t, hostIP, root, server, allowedHost, blockedHost, credHost, claudeHost, profileHost)
 	plainAddr := startPlainServer(t, hostIP, server)
 	registry := newOCIRegistry(t, registryHost, credSecret)
 	registryAddr := startTLSServer(t, hostIP, root, registry, registryHost)
@@ -108,7 +115,7 @@ network:
 	p.Env = []string{
 		egress.TestHostsEnv + "=" + strings.Join([]string{
 			allowedHost + "=" + tlsAddr, blockedHost + "=" + tlsAddr, credHost + "=" + tlsAddr,
-			claudeHost + "=" + tlsAddr, plainHost + "=" + plainAddr, registryHost + "=" + registryAddr,
+			claudeHost + "=" + tlsAddr, profileHost + "=" + tlsAddr, plainHost + "=" + plainAddr, registryHost + "=" + registryAddr,
 		}, ","),
 		egress.TestRootCAEnv + "=" + rootPath,
 	}
@@ -209,6 +216,11 @@ credentials:
 			data, err := os.ReadFile(store)
 			require.NoError(t, err)
 			assert.Contains(t, string(data), "sk-ant-oat01-REAL-E2E")
+			require.Eventually(t, func() bool {
+				data, err := os.ReadFile(store)
+				return err == nil && strings.Contains(string(data), `"subscriptionType":"team"`)
+			}, 10*time.Second, 100*time.Millisecond, "the proxy asks for the plan")
+			assert.Equal(t, "Bearer sk-ant-oat01-REAL-E2E", server.lastAuth(profileHost))
 
 			p.Exec(`curl -sS --fail -H "Authorization: Bearer ` + egress.ClaudeAccessPlaceholder + `" https://` + claudeHost + `/v1/messages`)
 			assert.Equal(t, "Bearer sk-ant-oat01-REAL-E2E", server.lastAuth(claudeHost))
@@ -218,6 +230,7 @@ credentials:
 			p.Kastl("restart")
 			credentials := p.Exec("cat ~/.claude/.credentials.json")
 			assert.Contains(t, credentials, `"accessToken":"`+egress.ClaudeAccessPlaceholder+`"`)
+			assert.Contains(t, credentials, `"subscriptionType":"team"`)
 			assert.NotContains(t, credentials, "REAL-E2E")
 		}},
 		{"registry", func(t *testing.T, p *project) {

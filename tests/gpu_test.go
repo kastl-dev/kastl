@@ -33,6 +33,16 @@ network:
 	assert.Contains(t, mounts, " squashfs ro,")
 	assert.Regexp(t, `^libcuda\.so\.[0-9.]+$`, p.Exec("readlink /usr/local/nvidia/lib64/libcuda.so.1"))
 	assert.Equal(t, "/usr/local/nvidia/firmware", p.Exec("cat /sys/module/firmware_class/parameters/path"))
+	assert.Regexp(t, `^libGLX_nvidia\.so\.[0-9.]+$`, p.Exec("readlink /usr/local/nvidia/lib64/libGLX_nvidia.so.0"))
+	assert.Equal(t, "nvidia-modeset.ko", p.Exec("ls /usr/local/nvidia/modules | grep modeset"))
+
+	// The bundle's Vulkan and EGL loader files name the driver by its absolute path in it. They
+	// are linked into /etc only when the driver loaded (unit tests): without a GPU the loaders
+	// go straight to Mesa.
+	assert.Contains(t, p.Exec("cat /usr/local/nvidia/share/vulkan/icd.d/nvidia_icd.json"), `"/usr/local/nvidia/lib64/libGLX_nvidia.so.0"`)
+	assert.Contains(t, p.Exec("cat /usr/local/nvidia/share/glvnd/egl_vendor.d/10_nvidia.json"), `"/usr/local/nvidia/lib64/libEGL_nvidia.so.0"`)
+	assert.Equal(t, "none", p.Exec("ls /etc/vulkan/icd.d/kastl-nvidia.json /etc/glvnd/egl_vendor.d/10_kastl-nvidia.json 2>/dev/null || echo none"))
+	assert.Equal(t, "/usr/local/nvidia/bin/nvidia-smi", p.Exec("readlink /usr/local/bin/nvidia-smi"))
 
 	// The signature was accepted: loading fails because there is no GPU, not with
 	// EKEYREJECTED/ENOKEY (another kernel's key) or EPERM (locked too early).

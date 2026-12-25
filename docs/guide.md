@@ -696,8 +696,8 @@ it is reached, further directories are not reported, and `daemon.log` says so.
 
 ## GPU passthrough (NVIDIA)
 
-A VM can get an NVIDIA GPU of the host (Turing or newer: RTX 20xx, T4 and later) for CUDA. The
-project only declares the need; the host decides which GPU a VM gets:
+A VM can get an NVIDIA GPU of the host (Turing or newer: RTX 20xx, T4 and later) for CUDA, Vulkan
+and video (NVENC/NVDEC). The project only declares the need; the host decides which GPU a VM gets:
 
 ```yaml
 # .kastl/config.yaml (repository)
@@ -727,15 +727,39 @@ e.g. a `pytorch/pytorch:*-cuda*` or `nvidia/cuda` image (see
 [examples/pytorch-cuda/](../examples/pytorch-cuda/)), but **no NVIDIA driver package**.
 
 The driver comes from kastl: one pinned driver version (newer drivers run older CUDA versions),
-whose open kernel modules are built and signed together with the guest kernel, plus the CUDA
-driver libraries, `nvidia-smi` and the GSP firmware. Together they form the GPU bundle, a squashfs
-image that the VM gets read-only at `/usr/local/nvidia`. That is the layout of the NVIDIA Container
-Toolkit, so CUDA images find `lib64/` through their `LD_LIBRARY_PATH`; kastl also registers it with
-`ldconfig` and links `nvidia-smi` into `/usr/local/bin`.
+whose open kernel modules are built and signed together with the guest kernel, plus the CUDA,
+Vulkan, OpenGL/EGL and NVENC/NVDEC driver libraries, `nvidia-smi` and the GSP firmware. Together
+they form the GPU bundle, a squashfs image that the VM gets read-only at `/usr/local/nvidia`. That
+is the layout of the NVIDIA Container Toolkit, so CUDA images find `lib64/` through their
+`LD_LIBRARY_PATH`; kastl also registers it with `ldconfig` and links `nvidia-smi` into
+`/usr/local/bin`.
+
+#### Vulkan and OpenGL
+
+For graphics the image brings only the loaders and the two X11 libraries NVIDIA's Vulkan driver
+links against, also without any display (Debian: `libvulkan1`, `libegl1`, `libgl1`, `libx11-6`,
+`libxext6`; `vulkan-tools` for `vulkaninfo --summary`, which should list the NVIDIA driver; if it
+lists only `llvmpipe`, `VK_LOADER_DEBUG=driver vulkaninfo` names a missing library). On every
+boot kastl links the Vulkan ICD (`/etc/vulkan/icd.d/kastl-nvidia.json`) and the EGL vendor file
+(`/etc/glvnd/egl_vendor.d/10_kastl-nvidia.json`) into the image; both name the libraries in the
+bundle by their absolute path. If the driver did not load (`kastl status` shows a GPU warning),
+they are left out and Vulkan and EGL fall back to Mesa. Do not add an `nvidia_icd.json` of your
+own: the GPU would be listed twice.
+
+- Vulkan works with and without a display: offscreen, and presenting to an X server in the VM
+  (Xvfb, a VNC server). The VM has no monitor output.
+- EGL works without a display (device or surfaceless platform: headless rendering).
+- GLX (OpenGL through an X server) follows the X server, and the X servers in a VM are not
+  NVIDIA's: OpenGL windows render in software (Mesa). Use Vulkan for the GPU.
+- `nvidia-drm` is not part of the bundle (the guest kernel has no DRM): no Wayland compositor and
+  no GBM on the GPU.
+
+#### Containers
 
 Containers in the VM (podman 4.3 or newer, also rootless) get the GPU through CDI; the image needs
 no `nvidia-container-toolkit`. On every boot kastl writes the spec
-`/var/run/cdi/kastl-nvidia.json` (device nodes plus the bundle read-only at `/usr/local/nvidia`):
+`/var/run/cdi/kastl-nvidia.json` (device nodes, the bundle read-only at `/usr/local/nvidia` and
+the Vulkan and EGL files at the paths above):
 
 ```sh
 podman run --rm --device nvidia.com/gpu=all docker.io/nvidia/cuda:13.0.0-base-ubuntu24.04 nvidia-smi
@@ -743,11 +767,13 @@ podman run --rm --device nvidia.com/gpu=all docker.io/nvidia/cuda:13.0.0-base-ub
 
 `nvidia.com/gpu=0` selects one GPU by its minor. CUDA images (`nvidia/cuda`, `pytorch/pytorch`)
 find the libraries and `nvidia-smi` through their `LD_LIBRARY_PATH` and `PATH`; other glibc images
-need `-e LD_LIBRARY_PATH=/usr/local/nvidia/lib64` and `/usr/local/nvidia/bin/nvidia-smi`.
+need `-e LD_LIBRARY_PATH=/usr/local/nvidia/lib64` and `/usr/local/nvidia/bin/nvidia-smi`, also
+for Vulkan and EGL (the loader finds the driver, the driver its own libraries only through the
+path), plus the loaders and X11 libraries above.
 
 ### The GPU bundle
 
-The bundle (~210 MiB) is not part of the `kastl` binary. kastl uses only the bundle whose SHA256 is
+The bundle (~270 MiB) is not part of the `kastl` binary. kastl uses only the bundle whose SHA256 is
 built into it, and looks for it in this order:
 
 1. `/usr/lib/kastl/gpu/` (installed by the host OS) or `~/.local/share/kastl/gpu/`;

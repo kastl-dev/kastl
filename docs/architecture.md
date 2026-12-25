@@ -646,10 +646,14 @@ to request one.
   (`gpu.RaiseMemlock`) and checks that it can open `/dev/iommu` and the VFIO nodes
   (`Host.CheckAccess`), with a clear error instead of cloud-hypervisor's "Permission denied".
 - GPU bundle: squashfs (zstd) built by `third_party/scripts/build-nvidia.sh` inside the kernel
-  build: the NVIDIA open kernel modules (`nvidia`, `nvidia-uvm`) from the runfile's `kernel-open/`
-  built against the guest kernel and signed with the kernel's build key, which `build-kernel.sh`
-  deletes afterwards (`CONFIG_MODULE_SIG_FORCE`: nothing else can ever load); CUDA/NVML userland
-  selected from the runfile's `.manifest`, `nvidia-smi`, GSP firmware. `cmd/gpu-bundle` names it
+  build: the NVIDIA open kernel modules (`nvidia`, `nvidia-uvm`, `nvidia-modeset`; not
+  `nvidia-drm`, the guest kernel has no DRM) from the runfile's `kernel-open/` built against the
+  guest kernel and signed with the kernel's build key, which `build-kernel.sh` deletes afterwards
+  (`CONFIG_MODULE_SIG_FORCE`: nothing else can ever load); the 64-bit userland for CUDA/NVML,
+  Vulkan, OpenGL/EGL (without libglvnd itself, `libGLX_indirect` and the EGL platform libraries)
+  and NVENC/NVDEC selected from the runfile's `.manifest` by component and type, checked for
+  missing `NEEDED` libraries; the Vulkan ICD and EGL vendor JSON of the runfile with absolute
+  library paths into the bundle (`share/`), `nvidia-smi`, GSP firmware. `cmd/gpu-bundle` names it
   `kastl-gpu-<driver>-<sha12>.img`, copies it to `bin/` and writes its description (name, SHA256,
   size, driver, kernel, release URL) to `packed/gpu-bundle.json`, which is embedded
   (`embedded.Bundle()`); the image itself is not. `gpu.FindBundle` takes only a file with that
@@ -668,19 +672,31 @@ to request one.
   `kastl-gpu`; a custom `vm.kernel` is refused with GPUs.
 - Agent (`internal/agent/gpu.go`, before sshd and containers): mounts the bundle at
   `/usr/local/nvidia` (the NVIDIA Container Toolkit layout, CUDA images find `lib64/` via their
-  `LD_LIBRARY_PATH`), sets `firmware_class.path`, loads the modules (`finit_module`), creates
-  `/dev/nvidiactl`, `/dev/nvidia<minor>`, `/dev/nvidia-uvm(-tools)` with mode 0666 (no udev),
-  registers `lib64` with the image's `ldconfig` (`/etc/ld.so.conf.d/000-kastl-nvidia.conf`, ahead of
-  e.g. cuda-compat) and links `nvidia-smi` into `/usr/local/bin`; musl images get a warning.
+  `LD_LIBRARY_PATH`), sets `firmware_class.path`, loads the modules (`finit_module`: `nvidia`,
+  `nvidia-uvm`, then `nvidia-modeset`, whose failure only costs graphics), creates
+  `/dev/nvidiactl`, `/dev/nvidia<minor>` (GPU minors below 254), `/dev/nvidia-uvm(-tools)` and
+  `/dev/nvidia-modeset` (195:254) with mode 0666 (no udev), registers `lib64` with the image's
+  `ldconfig` (`/etc/ld.so.conf.d/000-kastl-nvidia.conf`, ahead of e.g. cuda-compat) and links
+  `nvidia-smi` into `/usr/local/bin`, the Vulkan ICD to `/etc/vulkan/icd.d/kastl-nvidia.json` and
+  the EGL vendor file to `/etc/glvnd/egl_vendor.d/10_kastl-nvidia.json` (`nvidiaLinks`; an existing
+  non-symlink is kept, with a warning; the two loader links only if all modules loaded and the
+  device nodes exist, else kastl's are removed, so the loaders go straight to Mesa); musl
+  images get a warning. Without a bundle,
+  `removeNvidiaLeftovers` removes the configuration and only those symlinks that point into it.
   For containers it writes a CDI spec (`/var/run/cdi/kastl-nvidia.json`, kind `nvidia.com/gpu`,
   devices per minor and `all`: the device nodes plus the bundle bind-mounted read-only at
-  `/usr/local/nvidia`, `nvidiaCDISpec`), so `podman run --device nvidia.com/gpu=all` works
-  without `nvidia-container-toolkit`; CUDA images find it through their `LD_LIBRARY_PATH`.
+  `/usr/local/nvidia` and, with `nvidia-modeset`, the two JSON files at the same paths,
+  `nvidiaCDISpec`), so `podman run --device nvidia.com/gpu=all` works without
+  `nvidia-container-toolkit`; CUDA images find it through their `LD_LIBRARY_PATH`. GLX follows
+  the X server, and no X server in the VM is NVIDIA's: OpenGL windows use Mesa, Vulkan and EGL
+  without a display use the GPU.
   Then it locks module loading (`kernel.modules_disabled=1`). Without the bundle the host locks it
   before init (`sysctl.kernel.modules_disabled=1` in `vm.Cmdline`). Problems are guest warnings.
 - e2e (`TestVMGPUBundle`) attaches the bundle without a GPU (`KASTL_GPU_BUNDLE_WITHOUT_GPU=1`, host
   env only): mount, firmware path, the kernel accepts the signature (`NVRM: No NVIDIA GPU found`
-  instead of a key error), lock. Real passthrough needs a host with a GPU.
+  instead of a key error), lock, the loader files in the bundle and no loader links without a
+  working driver. Real passthrough needs a host with a GPU (verified by hand, including Vulkan
+  presenting to an X server in the VM that is not NVIDIA's, without `nvidia-drm`).
 
 ## Vendoring and embedding
 

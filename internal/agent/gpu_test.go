@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
+
+	"github.com/kastl-dev/kastl/internal/seed"
 )
 
 // nvidiaInformation is a /proc/driver/nvidia/gpus/<bdf>/information file of a real driver.
@@ -55,7 +58,8 @@ func TestParseDeviceMinor(t *testing.T) {
 	}{
 		{name: "minor 0", info: information("0"), want: 0},
 		{name: "minor 3", info: information("3"), want: 3},
-		{name: "highest GPU minor", info: information("254"), want: 254},
+		{name: "highest GPU minor", info: information("253"), want: 253},
+		{name: "nvidia-modeset minor", info: information("254"), wantErr: `invalid device minor "254"`},
 		{name: "missing line", info: "Model: \t NVIDIA\nIRQ: 42\n", wantErr: "no device minor"},
 		{name: "empty", info: "", wantErr: "no device minor"},
 		{name: "not a number", info: information("zero"), wantErr: `invalid device minor "zero"`},
@@ -148,7 +152,7 @@ func TestCreateNvidiaDevicesErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			proc := fakeProc(t, tt.gpus, tt.devices)
 			dev := t.TempDir()
-			_, err := createNvidiaDevices(proc, dev)
+			_, err := createNvidiaDevices(proc, dev, true)
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tt.wantErr)
 			entries, err := os.ReadDir(dev)
@@ -162,32 +166,41 @@ func TestCreateNvidiaDevices(t *testing.T) {
 	if os.Geteuid() != 0 {
 		t.Skip("mknod needs root")
 	}
-	proc := fakeProc(t, map[string]string{
-		"0000:01:00.0": information("0"),
-		"0000:02:00.0": information("1"),
-	}, procDevices)
-	dev := t.TempDir()
-	// A stale file is replaced.
-	require.NoError(t, os.WriteFile(filepath.Join(dev, "nvidia0"), nil, 0o600))
+	for _, graphics := range []bool{true, false} {
+		t.Run(fmt.Sprintf("graphics %t", graphics), func(t *testing.T) {
+			proc := fakeProc(t, map[string]string{
+				"0000:01:00.0": information("0"),
+				"0000:02:00.0": information("1"),
+			}, procDevices)
+			dev := t.TempDir()
+			// A stale file is replaced.
+			require.NoError(t, os.WriteFile(filepath.Join(dev, "nvidia0"), nil, 0o600))
 
-	minors, err := createNvidiaDevices(proc, dev)
-	require.NoError(t, err)
-	assert.Equal(t, []int{0, 1}, minors)
+			minors, err := createNvidiaDevices(proc, dev, graphics)
+			require.NoError(t, err)
+			assert.Equal(t, []int{0, 1}, minors)
 
-	want := map[string]uint64{
-		"nvidiactl":        unix.Mkdev(195, 255),
-		"nvidia0":          unix.Mkdev(195, 0),
-		"nvidia1":          unix.Mkdev(195, 1),
-		"nvidia-uvm":       unix.Mkdev(234, 0),
-		"nvidia-uvm-tools": unix.Mkdev(234, 1),
-	}
-	for name, number := range want {
-		var st unix.Stat_t
-		err = unix.Lstat(filepath.Join(dev, name), &st)
-		require.NoError(t, err, name)
-		assert.Equal(t, uint32(unix.S_IFCHR), st.Mode&unix.S_IFMT, name)
-		assert.Equal(t, uint32(0o666), st.Mode&0o777, name)
-		assert.Equal(t, number, st.Rdev, name)
+			want := map[string]uint64{
+				"nvidiactl":        unix.Mkdev(195, 255),
+				"nvidia0":          unix.Mkdev(195, 0),
+				"nvidia1":          unix.Mkdev(195, 1),
+				"nvidia-uvm":       unix.Mkdev(234, 0),
+				"nvidia-uvm-tools": unix.Mkdev(234, 1),
+			}
+			if graphics {
+				want["nvidia-modeset"] = unix.Mkdev(195, 254)
+			} else {
+				assert.NoFileExists(t, filepath.Join(dev, "nvidia-modeset"))
+			}
+			for name, number := range want {
+				var st unix.Stat_t
+				err = unix.Lstat(filepath.Join(dev, name), &st)
+				require.NoError(t, err, name)
+				assert.Equal(t, uint32(unix.S_IFCHR), st.Mode&unix.S_IFMT, name)
+				assert.Equal(t, uint32(0o666), st.Mode&0o777, name)
+				assert.Equal(t, number, st.Rdev, name)
+			}
+		})
 	}
 }
 
@@ -278,26 +291,118 @@ func TestModuleLoadError(t *testing.T) {
 }
 
 func TestNvidiaCDISpec(t *testing.T) {
-	data, err := nvidiaCDISpec([]int{0, 1})
-	require.NoError(t, err)
-	assert.JSONEq(t, `{
-		"cdiVersion": "0.5.0",
-		"kind": "nvidia.com/gpu",
-		"devices": [
-			{"name": "0", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia0"}]}},
-			{"name": "1", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia1"}]}},
-			{"name": "all", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia0"}, {"path": "/dev/nvidia1"}]}}
-		],
-		"containerEdits": {
-			"deviceNodes": [{"path": "/dev/nvidiactl"}, {"path": "/dev/nvidia-uvm"}, {"path": "/dev/nvidia-uvm-tools"}],
-			"mounts": [{"hostPath": "/usr/local/nvidia", "containerPath": "/usr/local/nvidia", "options": ["ro", "nosuid", "nodev", "bind"]}]
+	t.Run("CUDA only", func(t *testing.T) {
+		data, err := nvidiaCDISpec([]int{0, 1}, false)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"cdiVersion": "0.5.0",
+			"kind": "nvidia.com/gpu",
+			"devices": [
+				{"name": "0", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia0"}]}},
+				{"name": "1", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia1"}]}},
+				{"name": "all", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia0"}, {"path": "/dev/nvidia1"}]}}
+			],
+			"containerEdits": {
+				"deviceNodes": [{"path": "/dev/nvidiactl"}, {"path": "/dev/nvidia-uvm"}, {"path": "/dev/nvidia-uvm-tools"}],
+				"mounts": [{"hostPath": "/usr/local/nvidia", "containerPath": "/usr/local/nvidia", "options": ["ro", "nosuid", "nodev", "bind"]}]
+			}
+		}`, string(data))
+	})
+	t.Run("graphics", func(t *testing.T) {
+		data, err := nvidiaCDISpec([]int{0}, true)
+		require.NoError(t, err)
+		assert.JSONEq(t, `{
+			"cdiVersion": "0.5.0",
+			"kind": "nvidia.com/gpu",
+			"devices": [
+				{"name": "0", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia0"}]}},
+				{"name": "all", "containerEdits": {"deviceNodes": [{"path": "/dev/nvidia0"}]}}
+			],
+			"containerEdits": {
+				"deviceNodes": [{"path": "/dev/nvidiactl"}, {"path": "/dev/nvidia-uvm"}, {"path": "/dev/nvidia-uvm-tools"}, {"path": "/dev/nvidia-modeset"}],
+				"mounts": [
+					{"hostPath": "/usr/local/nvidia", "containerPath": "/usr/local/nvidia", "options": ["ro", "nosuid", "nodev", "bind"]},
+					{"hostPath": "/usr/local/nvidia/share/vulkan/icd.d/nvidia_icd.json", "containerPath": "/etc/vulkan/icd.d/kastl-nvidia.json", "options": ["ro", "nosuid", "nodev", "bind"]},
+					{"hostPath": "/usr/local/nvidia/share/glvnd/egl_vendor.d/10_nvidia.json", "containerPath": "/etc/glvnd/egl_vendor.d/10_kastl-nvidia.json", "options": ["ro", "nosuid", "nodev", "bind"]}
+				]
+			}
+		}`, string(data))
+	})
+}
+
+// fakeBundle creates the files of the GPU bundle that nvidiaLinks point to below root.
+func fakeBundle(t *testing.T, root string) {
+	t.Helper()
+	for _, l := range nvidiaLinks() {
+		writeTestFile(t, filepath.Join(root, l.Target), "x")
+	}
+}
+
+func TestLinkNvidiaFiles(t *testing.T) {
+	t.Run("creates and replaces", func(t *testing.T) {
+		root := t.TempDir()
+		fakeBundle(t, root)
+		// A symlink of an earlier boot is replaced.
+		old := filepath.Join(root, nvidiaVulkanICDLink)
+		require.NoError(t, os.MkdirAll(filepath.Dir(old), 0o755))
+		require.NoError(t, os.Symlink("/old", old))
+
+		warnings := linkNvidiaFiles(root, true)
+		assert.Empty(t, warnings)
+		for _, l := range nvidiaLinks() {
+			target, err := os.Readlink(filepath.Join(root, l.Link))
+			require.NoError(t, err, l.Link)
+			assert.Equal(t, l.Target, target, "absolute target in the bundle")
 		}
-	}`, string(data))
+	})
+	t.Run("missing in the bundle", func(t *testing.T) {
+		root := t.TempDir()
+		writeTestFile(t, filepath.Join(root, seed.GPUMountPoint, "bin", "nvidia-smi"), "x")
+
+		warnings := linkNvidiaFiles(root, true)
+		require.Len(t, warnings, 2)
+		assert.Contains(t, warnings[0], "link "+nvidiaVulkanICDLink+": not in the GPU bundle")
+		assert.Contains(t, warnings[1], "link "+nvidiaEGLVendorLink+": not in the GPU bundle")
+		assert.NoFileExists(t, filepath.Join(root, nvidiaVulkanICDLink))
+		_, err := os.Readlink(filepath.Join(root, nvidiaSMILink))
+		assert.NoError(t, err, "the others are linked")
+	})
+	t.Run("leaves the image's own file", func(t *testing.T) {
+		root := t.TempDir()
+		fakeBundle(t, root)
+		own := filepath.Join(root, nvidiaEGLVendorLink)
+		writeTestFile(t, own, "mine")
+
+		warnings := linkNvidiaFiles(root, true)
+		require.Len(t, warnings, 1)
+		assert.Contains(t, warnings[0], "exists and is not a symlink")
+		data, err := os.ReadFile(own)
+		require.NoError(t, err)
+		assert.Equal(t, "mine", string(data))
+	})
+	t.Run("without graphics", func(t *testing.T) {
+		root := t.TempDir()
+		fakeBundle(t, root)
+		// The Vulkan ICD of an earlier boot with graphics goes, the image's own EGL file stays.
+		icd := filepath.Join(root, nvidiaVulkanICDLink)
+		require.NoError(t, os.MkdirAll(filepath.Dir(icd), 0o755))
+		require.NoError(t, os.Symlink(filepath.Join(seed.GPUMountPoint, "share", "vulkan", "icd.d", "nvidia_icd.json"), icd))
+		own := filepath.Join(root, nvidiaEGLVendorLink)
+		writeTestFile(t, own, "mine")
+
+		warnings := linkNvidiaFiles(root, false)
+		assert.Empty(t, warnings)
+		_, err := os.Readlink(filepath.Join(root, nvidiaSMILink))
+		assert.NoError(t, err, "nvidia-smi is linked")
+		_, err = os.Lstat(icd)
+		assert.ErrorIs(t, err, os.ErrNotExist, "no loader points at a driver without graphics")
+		assert.FileExists(t, own)
+	})
 }
 
 func TestWriteNvidiaCDISpec(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "var", "run", "cdi", "kastl-nvidia.json")
-	require.NoError(t, writeNvidiaCDISpec(path, []int{0}))
+	require.NoError(t, writeNvidiaCDISpec(path, []int{0}, true))
 	data, err := os.ReadFile(path)
 	require.NoError(t, err)
 	assert.Contains(t, string(data), `"kind": "nvidia.com/gpu"`)
@@ -305,7 +410,7 @@ func TestWriteNvidiaCDISpec(t *testing.T) {
 	// A file where the directory should be.
 	blocked := filepath.Join(t.TempDir(), "cdi")
 	require.NoError(t, os.WriteFile(blocked, nil, 0o644))
-	err = writeNvidiaCDISpec(filepath.Join(blocked, "kastl-nvidia.json"), []int{0})
+	err = writeNvidiaCDISpec(filepath.Join(blocked, "kastl-nvidia.json"), []int{0}, true)
 	assert.ErrorContains(t, err, "create "+blocked)
 }
 
@@ -319,12 +424,14 @@ func TestRemoveNvidiaLeftovers(t *testing.T) {
 		conf            string // Content of the linker configuration; empty: none.
 		linkTarget      string // Target of the nvidia-smi symlink; empty: none.
 		cdi             bool
+		loaderLinks     bool // Vulkan ICD and EGL vendor symlinks into the bundle.
 		wantConfRemoved bool
 		wantConfKept    bool
 		wantLinkKept    bool
 	}{
 		{name: "nothing"},
-		{name: "kastl's leftovers", conf: kastlConf, linkTarget: kastlTarget, cdi: true, wantConfRemoved: true},
+		{name: "kastl's leftovers", conf: kastlConf, linkTarget: kastlTarget, cdi: true, loaderLinks: true, wantConfRemoved: true},
+		{name: "only the loader links", loaderLinks: true},
 		{name: "foreign conf", conf: "/opt/cuda/lib64\n", wantConfKept: true},
 		{name: "foreign symlink", linkTarget: "/opt/cuda/bin/nvidia-smi", wantLinkKept: true},
 		{name: "only the symlink", linkTarget: kastlTarget},
@@ -346,9 +453,20 @@ func TestRemoveNvidiaLeftovers(t *testing.T) {
 				writeTestFile(t, cdi, "{}")
 			}
 
+			if tt.loaderLinks {
+				for _, l := range nvidiaLoaderLinks() {
+					require.NoError(t, os.MkdirAll(filepath.Dir(filepath.Join(root, l.Link)), 0o755))
+					require.NoError(t, os.Symlink(l.Target, filepath.Join(root, l.Link)))
+				}
+			}
+
 			confRemoved, warnings := removeNvidiaLeftovers(root)
 			assert.Empty(t, warnings)
 			assert.Equal(t, tt.wantConfRemoved, confRemoved)
+			for _, l := range nvidiaLoaderLinks() {
+				_, err := os.Lstat(filepath.Join(root, l.Link))
+				assert.ErrorIs(t, err, os.ErrNotExist, l.Link)
+			}
 			_, err := os.Lstat(conf)
 			assert.Equal(t, tt.wantConfKept, err == nil, "linker configuration kept")
 			_, err = os.Lstat(link)

@@ -43,7 +43,7 @@ vm:
   # 'kastl start' warns and the VM has no /dev/kvm. Nested virtualization enlarges the
   # attack surface of the host kernel's KVM for code in the VM; enable it only if needed.
   nested: false
-  # Needs an NVIDIA GPU (CUDA). Only declares the need: 'kastl start' picks a free GPU that root
+  # Needs an NVIDIA GPU (CUDA, Vulkan). Only declares the need: 'kastl start' picks a free GPU that root
   # set up for passthrough ('sudo kastl gpu setup'), or the one pinned in the local override
   # (vm.gpus, see 'kastl gpu list'); this file never names a device. The image needs glibc and no
   # NVIDIA driver package (kastl provides the driver). Default: false.

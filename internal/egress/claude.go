@@ -62,9 +62,12 @@ type ClaudeTokens struct {
 	// proxy sends use it, never one a VM chooses: a VM could otherwise provoke invalid_grant
 	// and so the removal of the login.
 	ClientID string `json:"clientId,omitempty"`
-	// SubscriptionType is the plan of the account as Claude Code names it, empty if unknown.
-	// The proxy asks for it itself (learnPlan); a VM cannot set it.
+	// SubscriptionType is the plan of the account as Claude Code names it, empty if it has
+	// none or was not learned yet (PlanKnown). The proxy asks for it itself (learnPlan); a VM
+	// cannot set it.
 	SubscriptionType string `json:"subscriptionType,omitempty"`
+	// PlanKnown tells that the profile endpoint answered, also if it named no plan.
+	PlanKnown bool `json:"planKnown,omitempty"`
 }
 
 // TokenStore keeps the logins of login credentials in a directory, one file per
@@ -149,6 +152,7 @@ func (s TokenStore) SeedLogin(name string) (*seed.ClaudeLogin, error) {
 		ExpiresAt:        tokens.ExpiresAt,
 		Scopes:           tokens.Scopes,
 		SubscriptionType: tokens.SubscriptionType,
+		PlanKnown:        tokens.PlanKnown || tokens.SubscriptionType != "", // Stored before PlanKnown existed.
 	}, nil
 }
 
@@ -465,33 +469,41 @@ func (c *claudeLogin) forward(ctx context.Context, host string, header http.Head
 	defer func() {
 		_ = resp.Body.Close() // Read completely below.
 	}()
-	// The transport asks for no encoding and does not decode (DisableCompression), but a
-	// server may compress anyway: decode it, or the tokens in it could not be stored and
-	// masked.
+	answer, err := readAnswer(resp)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	header = resp.Header.Clone()
+	header.Del("Content-Encoding") // Decoded above.
+	header.Del("Content-Length")   // Set again for the rewritten answer.
+	return resp.StatusCode, header, answer, nil
+}
+
+// readAnswer reads the body of an answer of the token or profile endpoint, decoded. The
+// transport asks for no encoding and does not decode (DisableCompression), but a server may
+// compress anyway: undecoded, tokens in it could not be stored and masked.
+func readAnswer(resp *http.Response) ([]byte, error) {
 	var reader io.Reader = resp.Body
 	switch encoding := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Encoding"))); encoding {
 	case "", "identity":
 	case "gzip", "x-gzip":
 		decoded, err := gzip.NewReader(resp.Body)
 		if err != nil {
-			return 0, nil, nil, fmt.Errorf("decode gzip answer: %w", err)
+			return nil, fmt.Errorf("decode gzip answer: %w", err)
 		}
 		reader = decoded
 	default:
-		return 0, nil, nil, fmt.Errorf("answer in content encoding %q cannot be checked for tokens", encoding)
+		return nil, fmt.Errorf("answer in content encoding %q cannot be checked for tokens", encoding)
 	}
 	answer, err := io.ReadAll(io.LimitReader(reader, maxTokenBody+1))
 	if err != nil {
-		return 0, nil, nil, fmt.Errorf("read answer: %w", err)
+		return nil, fmt.Errorf("read answer: %w", err)
 	}
 	if len(answer) > maxTokenBody {
 		// Not cut off: a part of an answer could not be parsed, and so its tokens not hidden.
-		return 0, nil, nil, fmt.Errorf("answer larger than %d bytes", maxTokenBody)
+		return nil, fmt.Errorf("answer larger than %d bytes", maxTokenBody)
 	}
-	header = resp.Header.Clone()
-	header.Del("Content-Encoding") // Decoded above.
-	header.Del("Content-Length")   // Set again for the rewritten answer.
-	return resp.StatusCode, header, answer, nil
+	return answer, nil
 }
 
 // storeAnswer stores the tokens of a successful token answer and returns the answer with
@@ -530,7 +542,8 @@ func (c *claudeLogin) storeAnswer(answer []byte, clientID string) ([]byte, error
 		if len(tokens.Scopes) == 0 {
 			tokens.Scopes = previous.Scopes
 		}
-		tokens.SubscriptionType = previous.SubscriptionType // Until learnPlan asked again.
+		// Until learnPlan asked again.
+		tokens.SubscriptionType, tokens.PlanKnown = previous.SubscriptionType, previous.PlanKnown
 	}
 	err = c.store.Save(c.name, tokens)
 	if err != nil {
@@ -552,11 +565,11 @@ func (c *claudeLogin) storeAnswer(answer []byte, clientID string) ([]byte, error
 	return out, nil
 }
 
-// learnMissingPlan asks for the plan of a stored login that has none recorded (stored by an
+// learnMissingPlan asks for the plan of a stored login if it was not learned yet (stored by an
 // older kastl, or the question failed). An expired access token is left to the next refresh.
 func (c *claudeLogin) learnMissingPlan() {
 	tokens, err := c.tokens()
-	if err != nil || tokens == nil || tokens.SubscriptionType != "" || time.Now().UnixMilli() >= tokens.ExpiresAt {
+	if err != nil || tokens == nil || tokens.PlanKnown || time.Now().UnixMilli() >= tokens.ExpiresAt {
 		return // An unreadable store is reported by reportState.
 	}
 	c.learnPlan()
@@ -597,10 +610,13 @@ func (c *claudeLogin) updatePlan() error {
 	if err != nil {
 		return err
 	}
-	if tokens == nil || tokens.AccessToken != asked.AccessToken || tokens.SubscriptionType == plan {
-		return nil // Removed or replaced meanwhile (whoever did asks again), or nothing new.
+	if tokens == nil || tokens.AccessToken != asked.AccessToken {
+		return nil // Removed or replaced meanwhile: whoever did asks again.
 	}
-	tokens.SubscriptionType = plan
+	if tokens.PlanKnown && tokens.SubscriptionType == plan {
+		return nil
+	}
+	tokens.SubscriptionType, tokens.PlanKnown = plan, true
 	err = c.store.Save(c.name, *tokens)
 	if err != nil {
 		return err
@@ -630,12 +646,16 @@ func (c *claudeLogin) fetchPlan(accessToken string) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("profile endpoint answered %s", resp.Status)
 	}
+	answer, err := readAnswer(resp)
+	if err != nil {
+		return "", err
+	}
 	var profile struct {
 		Organization struct {
 			Type string `json:"organization_type"`
 		} `json:"organization"`
 	}
-	err = json.NewDecoder(io.LimitReader(resp.Body, maxTokenBody)).Decode(&profile)
+	err = json.Unmarshal(answer, &profile)
 	if err != nil {
 		return "", fmt.Errorf("decode profile: %w", err)
 	}

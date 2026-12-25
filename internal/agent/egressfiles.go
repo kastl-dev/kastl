@@ -217,7 +217,7 @@ func setupClaudeLogin(user *guestUser, login *seed.ClaudeLogin) []string {
 		existing = nil // Missing, or not a file to keep anything of (a symlink).
 	}
 	entries, plan := parseClaudeCredentials(existing)
-	if login.SubscriptionType != "" {
+	if login.PlanKnown {
 		plan = login.SubscriptionType
 	}
 	entries[claudeLoginKey], err = json.Marshal(claudeOAuth{

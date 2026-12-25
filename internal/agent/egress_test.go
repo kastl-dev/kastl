@@ -136,20 +136,24 @@ func TestSetupClaudeLoginPlan(t *testing.T) {
 		name     string
 		existing string
 		plan     string
+		known    bool
 		want     string
 	}{
-		{"plan of the host", "", "team", `{"claudeAiOauth":{` + tokens + `,"subscriptionType":"team"}}`},
+		{"plan of the host", "", "team", true, `{"claudeAiOauth":{` + tokens + `,"subscriptionType":"team"}}`},
 		{"plan of the file while the host knows none",
-			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","expiresAt":1,"subscriptionType":"max"}}`, "",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","expiresAt":1,"subscriptionType":"max"}}`, "", false,
 			`{"claudeAiOauth":{` + tokens + `,"subscriptionType":"max"}}`},
 		{"the host's plan wins, account IDs go",
-			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","subscriptionType":"pro","accountUuid":"old"}}`, "team",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","subscriptionType":"pro","accountUuid":"old"}}`, "team", true,
 			`{"claudeAiOauth":{` + tokens + `,"subscriptionType":"team"}}`},
+		{"the host knows that there is none",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder","subscriptionType":"max"}}`, "", true,
+			`{"claudeAiOauth":{` + tokens + `}}`},
 		{"other entries stay",
-			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder"},"mcpOAuth":{"server":{"n":1}}}`, "",
+			`{"claudeAiOauth":{"accessToken":"sk-ant-oat01-kastl-placeholder"},"mcpOAuth":{"server":{"n":1}}}`, "", false,
 			`{"claudeAiOauth":{` + tokens + `},"mcpOAuth":{"server":{"n":1}}}`},
-		{"login of another type", `{"claudeAiOauth":"kastl-placeholder"}`, "", `{"claudeAiOauth":{` + tokens + `}}`},
-		{"not JSON", `kastl-placeholder {`, "", `{"claudeAiOauth":{` + tokens + `}}`},
+		{"login of another type", `{"claudeAiOauth":"kastl-placeholder"}`, "", false, `{"claudeAiOauth":{` + tokens + `}}`},
+		{"not JSON", `kastl-placeholder {`, "", false, `{"claudeAiOauth":{` + tokens + `}}`},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -162,7 +166,7 @@ func TestSetupClaudeLoginPlan(t *testing.T) {
 			}
 			assert.Empty(t, setupClaudeLogin(user, &seed.ClaudeLogin{
 				AccessToken: "sk-ant-oat01-kastl-placeholder", RefreshToken: "sk-ant-ort01-kastl-placeholder",
-				ExpiresAt: 42, Scopes: []string{"user:inference"}, SubscriptionType: test.plan,
+				ExpiresAt: 42, Scopes: []string{"user:inference"}, SubscriptionType: test.plan, PlanKnown: test.known,
 			}))
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)

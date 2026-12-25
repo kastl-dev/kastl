@@ -218,6 +218,15 @@ func TestNeededAgentLevel(t *testing.T) {
 	}
 }
 
+func TestClaudePlanWarning(t *testing.T) {
+	const claude = "credentials:\n  claude:\n    service: claude\n"
+	older := state.ImageInfo{AgentLevel: seed.ClaudePlanAgentLevel - 1}
+	assert.Contains(t, claudePlanWarning(older, egressConfig(t, "", claude)), "kastl restart --rebuild")
+	assert.Empty(t, claudePlanWarning(state.ImageInfo{AgentLevel: seed.AgentLevel}, egressConfig(t, "", claude)))
+	assert.Empty(t, claudePlanWarning(older, egressConfig(t, "", "credentials:\n  gh:\n    service: github\n    file: /dev/null\n")))
+	assert.Empty(t, claudePlanWarning(older, egressConfig(t, "", "network:\n  internet: false\n"+claude)), "not used")
+}
+
 func TestRequireHostPortsOutside(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	w := egressWorkspace(t, egressConfig(t, "network:\n  forwardPorts: [3000]\n", "network:\n  hostPorts: [8080, 11434]\n"))

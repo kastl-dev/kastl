@@ -17,7 +17,7 @@ const (
 	// AgentLevel is the level of the guest agent kastl puts into images, recorded with each
 	// root disk (state.ImageInfo): raised when the agent learns something an older one
 	// would silently ignore in the seed, or a mode or endpoint the host relies on.
-	AgentLevel = 5
+	AgentLevel = 6
 	// EgressAgentLevel is the agent level that runs the egress proxy network (host lists,
 	// credentials) and host ports.
 	EgressAgentLevel = 2
@@ -28,6 +28,9 @@ const (
 	// MountAgentLevel is the agent level that mounts shares added while the VM runs
 	// ('kastl mount', RuntimeMountDir).
 	MountAgentLevel = 5
+	// ClaudePlanAgentLevel is the agent level that writes the plan into the Claude login
+	// (ClaudeLogin.SubscriptionType).
+	ClaudePlanAgentLevel = 6
 	// ReceiveArg is the argument that runs the agent binary as the receiver of 'kastl cp'
 	// in an SSH session of the login user instead of as init.
 	ReceiveArg = "receive"
@@ -166,8 +169,11 @@ type ClaudeLogin struct {
 	// Scopes are the OAuth scopes of the login.
 	Scopes []string `json:"scopes"`
 	// SubscriptionType is the plan of the account as Claude Code names it (pro, max, team,
-	// enterprise), empty while the host does not know it.
+	// enterprise), empty if it has none or the host does not know it (PlanKnown).
 	SubscriptionType string `json:"subscriptionType,omitempty"`
+	// PlanKnown tells that the host learned the plan: an empty SubscriptionType then means an
+	// account without one, and a plan in the VM's file is outdated.
+	PlanKnown bool `json:"planKnown,omitempty"`
 }
 
 // MaxTZifSize bounds a zoneinfo file passed in the seed; real ones are a few KiB.

@@ -632,12 +632,20 @@ func TestProxyClaudePlan(t *testing.T) {
 	var mu sync.Mutex
 	organizationType := "claude_team"
 	profileStatus := http.StatusOK
+	compress := false
 	var profileAuth []string
 	upstream := pki.startUpstream(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		if req.URL.Path == claudeProfilePath {
 			profileAuth = append(profileAuth, req.Header.Get("Authorization"))
+			if compress {
+				w.Header().Set("Content-Encoding", "gzip")
+				writer := gzip.NewWriter(w)
+				_, _ = io.WriteString(writer, `{"organization":{"organization_type":"`+organizationType+`"}}`)
+				_ = writer.Close()
+				return
+			}
 			writeJSON(w, profileStatus, map[string]any{"organization": map[string]string{"organization_type": organizationType}})
 			return
 		}
@@ -660,7 +668,7 @@ func TestProxyClaudePlan(t *testing.T) {
 		t.Helper()
 		require.Eventually(t, func() bool {
 			login, err := store.SeedLogin("claude")
-			return err == nil && login != nil && login.SubscriptionType == want
+			return err == nil && login != nil && login.PlanKnown && login.SubscriptionType == want
 		}, 5*time.Second, 10*time.Millisecond)
 	}
 	tokenRequest := func(t *testing.T, proxy *testProxy, body string) {
@@ -699,6 +707,41 @@ func TestProxyClaudePlan(t *testing.T) {
 		}))
 		start(t, store.Dir)
 		planEventually(t, store, "max")
+	})
+
+	t.Run("compressed answer", func(t *testing.T) {
+		mu.Lock()
+		compress = true
+		mu.Unlock()
+		defer func() {
+			mu.Lock()
+			compress = false
+			mu.Unlock()
+		}()
+		proxy := start(t, "")
+		store := TokenStore{Dir: proxy.spec.TokenDir}
+		require.NoError(t, store.Save("claude", ClaudeTokens{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1}))
+		require.NoError(t, proxy.logins["claude"].updatePlan())
+		planEventually(t, store, "max")
+	})
+
+	t.Run("an account without a plan", func(t *testing.T) {
+		mu.Lock()
+		organizationType = "api"
+		mu.Unlock()
+		proxy := start(t, "")
+		store := TokenStore{Dir: proxy.spec.TokenDir}
+		for _, before := range []ClaudeTokens{
+			{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1},
+			{AccessToken: "sk-ant-oat01-REAL", ExpiresAt: 1, SubscriptionType: "max", PlanKnown: true},
+		} {
+			require.NoError(t, store.Save("claude", before))
+			require.NoError(t, proxy.logins["claude"].updatePlan())
+			login, err := store.SeedLogin("claude")
+			require.NoError(t, err)
+			assert.True(t, login.PlanKnown)
+			assert.Empty(t, login.SubscriptionType)
+		}
 	})
 
 	t.Run("a failure keeps the login and its plan", func(t *testing.T) {

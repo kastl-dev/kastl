@@ -266,6 +266,18 @@ func requireAgentLevel(info state.ImageInfo, needed int, features string) error 
 	return nil
 }
 
+// claudePlanWarning returns a warning if the VM uses a Claude login but the guest agent of its
+// root disk does not write the plan, else "". Not an error like requireAgentLevel: claude in
+// the VM works without it.
+func claudePlanWarning(info state.ImageInfo, cfg *config.Config) string {
+	if info.AgentLevel >= seed.ClaudePlanAgentLevel || !cfg.Network.InternetEnabled() ||
+		!slices.ContainsFunc(cfg.Credentials, config.Credential.Login) {
+		return ""
+	}
+	return "the root disk was built by an older kastl whose guest agent does not write the plan into the " +
+		"Claude login, so editors may ask to log in again: rebuild the image with 'kastl restart --rebuild'"
+}
+
 // neededAgentLevel returns the agent level the VM needs for the egress features cfg uses
 // (from the config alone, so start can check it before running credential commands).
 func neededAgentLevel(cfg *config.Config) int {
